@@ -5,7 +5,18 @@ export const MESSAGES = {
   notLoaded: "This diagram was not loaded from the cloud. Reload the page and try again.",
   saveFailed: (message) => `Cloud save failed: ${message}`,
   loadFailed: (message) => `Could not load the diagram from the cloud: ${message}`,
+  versionsNeedCloud:
+    "Versions are kept for cloud diagrams only. This diagram is saved in this browser: move it to the cloud with the banner at the top of the editor, or use File > Save as to make a cloud copy.",
+  shareNeedsCloud:
+    "Only cloud diagrams can be shared. This diagram is saved in this browser: move it to the cloud with the banner at the top of the editor, or use File > Save as to make a cloud copy.",
+  shareSnapshot:
+    "Anyone with this link can open a copy of the diagram as it was when you opened this dialog. Open Share again to update the copy behind the link.",
 };
+
+export function serverMessage(error) {
+  const message = error?.response?.data?.message;
+  return typeof message === "string" && message ? message : null;
+}
 
 export const DIAGRAM_FIELDS = [
   "diagramId", "name", "database", "tables", "references", "notes",

@@ -95,8 +95,6 @@ import { isRtl } from "../../i18n/utils/rtl";
 import { jsonToDocumentation } from "../../utils/exportAs/documentation";
 import { IdContext } from "../Workspace";
 import { socials } from "../../data/socials";
-// 3dfolio: Share and Versions stay hidden while SHARING_ENABLED is false.
-import { SHARING_ENABLED } from "../../config";
 import { toDBML } from "../../utils/exportAs/dbml";
 import { applyDiagramPlan } from "../../utils/dbml/applyPlan";
 import { diffDiagram } from "../../utils/dbml/diff";
@@ -227,6 +225,8 @@ export default function ControlPanel({
   const isTemplate = useMatch("/editor/templates/:id");
   const navigate = useNavigateWithParams();
   const extensions = useExtensions();
+  // 3dfolio: Share and Versions need a signed-in visitor, so they show only with the cloud hooks.
+  const cloudMode = typeof extensions.cloudSave === "function";
 
   const swapDbmlSnapshot = (entry) => {
     const current = { tables, relationships, enums };
@@ -2137,8 +2137,8 @@ export default function ControlPanel({
             {header()}
             <div className="flex items-center gap-2 me-7">
               <Slot name="header-actions-start" />
-              {/* 3dfolio: Share needs the drawDB server, so it stays hidden. */}
-              {SHARING_ENABLED && !isTemplate && (
+              {/* 3dfolio: Share shows only for signed-in visitors (cloud mode). */}
+              {cloudMode && !isTemplate && (
                 <Button
                   type="primary"
                   className="!text-base !pe-6 !ps-5 !py-[18px] !rounded-md"
@@ -2394,8 +2394,8 @@ export default function ControlPanel({
             </button>
           </Tooltip>
           <Divider layout="vertical" margin="8px" />
-          {/* 3dfolio: Versions needs the drawDB server, so it stays hidden. */}
-          {SHARING_ENABLED && (
+          {/* 3dfolio: Versions shows only for signed-in visitors (cloud mode). */}
+          {cloudMode && (
             <>
               <Tooltip content={t("versions")} position="bottom">
                 <button

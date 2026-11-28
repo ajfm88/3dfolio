@@ -71,11 +71,11 @@
 
 This is the personal website of Alejandro J. Foucault (ajfm88). The home page is a 3D portfolio built with React, and five more tools live on the same domain:
 
-- a **GitHub Follower Tracker** at `/gft`
-- a **blog** at `/blog`
-- a **real-time chat** at `/chat`
 - a **collaborative system-design workspace** at `/sysdesign`
 - a **database diagram editor** at `/dbdesign`
+- a **GitHub Follower Tracker** at `/gft`
+- a **real-time chat** at `/chat`
+- a **blog** at `/blog`
 
 In the workspace, signed-in users create projects, invite other people, and draw system diagrams together on a shared canvas. One person edits at a time while everyone else watches the changes live, and each project has its own chat.
 
@@ -453,11 +453,11 @@ Open [http://localhost:5173](http://localhost:5173) in your browser to view the 
 
 **drawDB**
 
-`drawdb/` holds [drawDB](https://github.com/drawdb-io/drawdb), an open source database diagram editor, as a separate app with its own dependencies. `/dbdesign/` opens the editor and `/dbdesign/templates` lists the starter templates. Signed out, diagrams are saved in the visitor's browser with IndexedDB and drawDB sends nothing to the API. A Sign in button in the editor header uses the same Clerk account as the rest of the site. Signed in, new diagrams are saved to the cloud through `/api/diagrams` and follow the visitor to any device, and a diagram made before signing in can be moved to the cloud from a banner. If the same cloud diagram is edited in two places at once, the later save is refused with a message to reload, so nothing is silently overwritten. This code lives in `drawdb/src/cloud/` and is only switched on when `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_API_URL` are both set at build time; without them drawDB stays local only. The Share and Versions buttons are still hidden and the bug report entry is removed. No navbar link points to drawDB yet. Any future link from the portfolio must be a plain `<a href="/dbdesign/">`, which loads that document with a full page navigation. The copy was last synced with upstream drawDB on 2026-11-24, and one local fix stops the editor from saving a duplicate of the latest diagram on each visit.
+`drawdb/` holds [drawDB](https://github.com/drawdb-io/drawdb), an open source database diagram editor, as a separate app with its own dependencies. `/dbdesign/` opens the editor and `/dbdesign/templates` lists the starter templates. View > DBML view (Alt+E) turns the side panel into a live DBML code editor: typed or pasted DBML updates the canvas about half a second later, keeps existing table positions, marks parse errors in the code, and can be undone, and edits on the canvas are written back to the code. File > Import from SQL turns a pasted or uploaded SQL script into tables and relationships once. Signed out, diagrams are saved in the visitor's browser with IndexedDB and drawDB sends nothing to the API. A Sign in button in the editor header uses the same Clerk account as the rest of the site. Signed in, new diagrams are saved to the cloud through `/api/diagrams` and follow the visitor to any device, and a diagram made before signing in can be moved to the cloud from a banner. If the same cloud diagram is edited in two places at once, the later save is refused with a message to reload, so nothing is silently overwritten. This code lives in `drawdb/src/cloud/` and is only switched on when `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_API_URL` are both set at build time; without them drawDB stays local only. Signed in, the Versions button keeps up to 20 versions of a cloud diagram: record one, open an older one read only, restore it, or generate migration SQL between two of them. Share makes a public link to a snapshot of a cloud diagram. Anyone who opens the link, signed in or not, gets a copy in their own browser; opening Share again refreshes the snapshot, and Unshare stops the link. Signed out, both buttons are hidden. The bug report entry is removed. No navbar link points to drawDB yet. Any future link from the portfolio must be a plain `<a href="/dbdesign/">`, which loads that document with a full page navigation. The copy was last synced with upstream drawDB on 2026-11-24, and one local fix stops the editor from saving a duplicate of the latest diagram on each visit.
 
 drawDB is licensed under the GNU Affero General Public License v3.0, included as [`drawdb/LICENSE`](drawdb/LICENSE). That licence covers the code in `drawdb/`. Local changes to upstream files are marked with comments that start with `3dfolio:`.
 
-`npm run dev:drawdb` starts the drawDB development server. It does not install packages. If `drawdb/node_modules` is missing, install them first with `npm --prefix drawdb install`. The development base is `/dbdesign/`. To try sign-in locally, put both variables in `drawdb/.env.local`, which git ignores. `npm --prefix drawdb test` runs the cloud storage unit tests.
+`npm run dev:drawdb` starts the drawDB development server. It does not install packages. If `drawdb/node_modules` is missing, install them first with `npm --prefix drawdb install`. The development base is `/dbdesign/`. To try sign-in locally, put both variables in `drawdb/.env.local`, which git ignores. `npm --prefix drawdb test` runs the unit tests for the cloud code.
 
 `npm run build` builds the portfolio, then installs the drawDB dependencies, including dev dependencies, and builds drawDB into `dist/dbdesign/`. `npm run build:drawdb` builds only that app.
 

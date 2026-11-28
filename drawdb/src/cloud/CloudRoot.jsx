@@ -3,9 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ClerkProvider, useAuth } from "@clerk/clerk-react";
 import { Toast } from "@douyinfe/semi-ui";
 import ExtensionsContext from "../context/ExtensionsContext";
-import { API_URL, CLERK_PUBLISHABLE_KEY, CLOUD_CONFIGURED } from "./config";
+import { CLERK_PUBLISHABLE_KEY, CLOUD_CONFIGURED } from "./config";
 import { authTransition, createCloudCore } from "./cloudCore";
-import { createCloudApi } from "./cloudApi";
+import { cloudApi } from "./client";
 import { localStore } from "./localStore";
 import AuthButton from "./AuthButton";
 
@@ -43,10 +43,7 @@ function CloudGate({ children }) {
   const core = useMemo(
     () =>
       createCloudCore({
-        api: createCloudApi({
-          baseUrl: API_URL,
-          getToken: () => window.Clerk?.session?.getToken(),
-        }),
+        api: cloudApi,
         local: localStore,
         notify,
         onUserId: setCloudUserId,

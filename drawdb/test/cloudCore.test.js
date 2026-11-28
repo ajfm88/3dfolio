@@ -7,6 +7,7 @@ import {
   authTransition,
   createCloudCore,
   fromServerDiagram,
+  serverMessage,
   toRequestBody,
 } from "../src/cloud/cloudCore.js";
 
@@ -338,4 +339,22 @@ test("authTransition", () => {
   assert.equal(authTransition("a", null), "signed-out");
   assert.equal(authTransition(null, "a"), "reload");
   assert.equal(authTransition("a", "b"), "reload");
+});
+
+test("serverMessage reads only a non-empty server message", () => {
+  const withBody = (data) => ({ response: { status: 413, data } });
+  assert.equal(serverMessage(withBody({ message: "Storage limit reached" })), "Storage limit reached");
+  assert.equal(serverMessage(withBody({ message: "" })), null);
+  assert.equal(serverMessage(withBody({ message: 5 })), null);
+  assert.equal(serverMessage(withBody(undefined)), null);
+  assert.equal(serverMessage(new Error("Network Error")), null);
+  assert.equal(serverMessage(undefined), null);
+});
+
+test("the C3 texts exist and name the way to the cloud", () => {
+  for (const key of ["versionsNeedCloud", "shareNeedsCloud"]) {
+    assert.equal(typeof MESSAGES[key], "string");
+    assert.match(MESSAGES[key], /File > Save as/);
+  }
+  assert.equal(typeof MESSAGES.shareSnapshot, "string");
 });

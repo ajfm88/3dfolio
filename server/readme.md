@@ -108,6 +108,7 @@ server/
 │   │   ├── projectMessages.js        # Project chat query, text, paging, and response whitelist
 │   │   ├── diagramAccess.js          # Diagram roles, save parsing, and size limits
 │   │   ├── diagramCleanup.js         # Owned diagram delete and Clerk user diagram cleanup
+│   │   ├── diagramMembers.js         # Diagram member and invitation checks, guards and shapes
 │   │   ├── diagramSnapshots.js       # Version and share snapshot parsing and response shapes
 │   │   ├── diagramStore.js           # Diagram load and the owner's storage sum
 │   │   ├── safeHandler.js            # Contains thrown errors and rejected promises in socket handlers
@@ -128,6 +129,7 @@ server/
 │   │   ├── message.controller.js     # Message history, conversations, and send + emit
 │   │   ├── project.controller.js     # Project list, create, read, rename, and delete, scoped to membership
 │   │   ├── diagram.controller.js     # Cloud diagram list, create, read, update, and delete
+│   │   ├── diagramMember.controller.js # Diagram members, invitations, roles and leaving
 │   │   ├── diagramShare.controller.js # Create, refresh, delete, and publicly read a share
 │   │   ├── diagramVersion.controller.js # Record, list, read, and compare diagram versions
 │   │   ├── projectMember.controller.js # Invitations and members: create, revoke, list, accept, decline, role, remove
@@ -138,7 +140,7 @@ server/
 │   │   ├── comment.model.js          # Mongoose Comment model
 │   │   ├── message.model.js          # Mongoose Message model
 │   │   ├── project.model.js          # Project ownership, members, and pending invites
-│   │   ├── diagram.model.js          # Cloud diagram: content string, revision, and members
+│   │   ├── diagram.model.js          # Cloud diagram: content string, revision, members, and pending invitations
 │   │   ├── diagramShare.model.js     # One public share snapshot per diagram
 │   │   ├── diagramVersion.model.js   # Recorded diagram snapshots, collection diagramversions
 │   │   ├── canvas.model.js           # One versioned canvas snapshot per project
@@ -161,6 +163,7 @@ server/
 │   ├── projectAccess.test.js         # Permission table, role resolution, invalid ids, limits
 │   ├── diagramAccess.test.js         # Diagram permission table, parsing, limits, and schema
 │   ├── diagram.api.test.js           # Diagram REST authority, revision check, and quotas
+│   ├── diagramMembers.test.js        # Diagram member guards, shapes, and constants
 │   ├── diagramSnapshots.test.js      # Snapshot parsing, paging, shapes, and schema
 │   ├── models.test.js                # Project and Canvas schema validation without a database
 │   ├── canvas.socket.test.js         # Canvas commit validation, persistence, and sync
@@ -361,11 +364,11 @@ These seven routes sit on the same router, behind `protectRoute`. Identity is th
 
 ### Diagram Routes (Protected)
 
-These five routes sit on `/api/diagrams`, behind `protectRoute`. They store drawDB diagrams for `/dbdesign`. Nothing adds members until a later slice, and the role table is already enforced. The owner is never stored in `members`. A caller with no role gets `404` with `{ "message": "Diagram not found" }`, the same body for a missing id, a malformed id, and a stranger. A role without the permission gets `403`. No route answers 402.
+These five routes sit on `/api/diagrams`, behind `protectRoute`. They store drawDB diagrams for `/dbdesign`. Members and invitations are described in Diagram Members and Invitations below, and the role table is enforced on every route. The owner is never stored in `members`. A caller with no role gets `404` with `{ "message": "Diagram not found" }`, the same body for a missing id, a malformed id, and a stranger. A role without the permission gets `403`. No route answers 402.
 
 | Route | Who | Success |
 | ----- | --- | ------- |
-| `GET /api/diagrams` | signed in | `200 { userId, diagrams }`. Owned and member diagrams, newest `updatedAt` first. Each item is `diagramId`, `name`, `database`, `lastModified`, `sizeBytes`, `role`, `owner`. The list query leaves `content` out. |
+| `GET /api/diagrams` | signed in | `200 { userId, diagrams }`. First turns the caller's pending invitations into memberships. Owned and member diagrams, newest `updatedAt` first. Each item is `diagramId`, `name`, `database`, `lastModified`, `sizeBytes`, `role`, `owner`. The list query leaves `content` out. |
 | `POST /api/diagrams` | signed in | `201 { diagramId, revision, lastModified, sizeBytes }`. The caller becomes the owner, `revision` is 1, and `members` is empty. |
 | `GET /api/diagrams/:diagramId` | owner, editor, or viewer | `200` the diagram, including `revision`, `canWrite`, and the stored content fields. |
 | `PUT /api/diagrams/:diagramId` | owner or editor | `200 { diagramId, revision, lastModified, sizeBytes }`. The body includes `baseRevision`. The path id is the diagram that is saved. |
@@ -407,6 +410,7 @@ A missing name becomes `Untitled diagram`. A missing database becomes `generic`.
 | Cloud diagrams owned per user | 50 | 400 `You can keep up to 50 cloud diagrams` |
 | Storage per owner | 25 MiB (26,214,400 bytes) | 413 `Storage limit reached` |
 | Versions kept per diagram | 20 | oldest removed on record |
+| Seats per diagram (members plus pending invites) | 10 | 400 `A diagram can have at most 10 members and pending invites` |
 
 Exactly 1,048,576 content bytes is allowed. The same 1 MiB limit applies to each version and each share snapshot. Storage is the sum of `sizeBytes` on the diagrams, versions and share snapshots that user owns.
 
@@ -472,6 +476,41 @@ On a missing or invalid session the server responds with:
 { "message": "Unauthorized" }
 ```
 
+### Diagram Members and Invitations (Protected)
+
+Five more routes sit on `/api/diagrams`, behind the same `protectRoute`. The owner of a cloud diagram invites people by email as editor or viewer, changes their role, removes them and revokes pending invitations. Anyone with a role sees who is on the diagram, and a member can leave. A caller with no role gets `404` with `{ "message": "Diagram not found" }` before anything else. No route answers 402.
+
+| Route | Who | Success |
+| ----- | --- | ------- |
+| `GET /api/diagrams/:diagramId/members` | owner, editor, or viewer | `200 { diagramId, role, owner, members, invites }`. `owner` is `{ id, username, email }`. Each member is `{ id, username, email, role, addedAt }`, in stored order; a member whose user row is gone has empty `username` and `email`. `invites` is `[{ id, email, role, createdAt }]` for the owner and `[]` for everyone else. |
+| `POST /api/diagrams/:diagramId/invites` | owner | `201 { invite }` with `{ id, email, role, createdAt }`. The body is `{ email, role }`; only those keys are read. |
+| `DELETE /api/diagrams/:diagramId/invites/:inviteId` | owner | `200 { message: "Invitation revoked" }` |
+| `PATCH /api/diagrams/:diagramId/members/:userId` | owner | `200 { member: { id, role } }`. The body is `{ role }`. Setting the role a member already has also answers 200. |
+| `DELETE /api/diagrams/:diagramId/members/:userId` | owner removes anyone; a member removes only themselves | `200 { message: "Member removed" }`, or `{ message: "Diagram left" }` when a member leaves. |
+
+There is no accept step and no email is sent. The next time the invitee lists their diagrams (`GET /api/diagrams`), the server turns every invitation addressed to their email into a membership with the invited role, and the diagram appears in the list. The invitation already holds a seat, so the claim never adds one. Until then `GET /api/diagrams/:diagramId` is still `404` for the invitee. A diagram has at most 10 seats, members plus pending invites; the owner is not a seat. Membership changes are not edits of the diagram, so they do not change `lastModified` or `revision`.
+
+Invite checks run in this order: owner, body, the owner's own email, then the invited email against the owner's (`You cannot invite yourself`), a member's email, a pending invite, and the seat limit. Every membership write is one guarded update on one diagram whose filter repeats the authority it relied on and a snapshot of `members` and `invites`, so a request that raced another change matches nothing. It is never retried: a fresh read answers the specific error, or the generic conflict. Diagrams saved before this feature have no `invites` field, and the snapshot accepts a missing field as empty.
+
+| Status | When | Message |
+| ------ | ---- | ------- |
+| 400 | Bad email in an invite | `Email must be a valid address` |
+| 400 | Bad role | `Role must be editor or viewer` |
+| 400 | The owner's own account has no valid email | `Your account needs a valid email address` |
+| 400 | Inviting yourself | `You cannot invite yourself` |
+| 400 | Inviting a member | `This person is already a member` |
+| 400 | Inviting an email that already has an invite | `This email is already invited` |
+| 400 | Ten members and invites already | `A diagram can have at most 10 members and pending invites` |
+| 400 | Changing the owner's role | `The owner's role cannot be changed` |
+| 400 | The owner removing themselves | `The owner cannot leave the diagram` |
+| 400 | A write lost a race | `Diagram members changed. Please try again.` |
+| 403 | A non-owner invites, revokes, changes a role or removes someone else | `Only the owner can manage members` |
+| 404 | No role, missing or malformed diagram id | `Diagram not found` |
+| 404 | Unknown or malformed invite id | `Invitation not found` |
+| 404 | Unknown or malformed member id (owner) | `Member not found` |
+
+A leaving member's recorded versions stay.
+
 ## User Synchronization
 
 Clerk owns identity and MongoDB owns application data. Every Clerk user has a matching local `User` document, kept in sync in two ways:
@@ -483,7 +522,7 @@ Clerk owns identity and MongoDB owns application data. Every Clerk user has a ma
 
 If a request arrives before the webhook has synced its user, the guard returns `404` and does not crash.
 
-Deleting a Clerk user cascades. The workspace cleanup runs first: it deletes the projects that user owns along with their canvases and chat, removes the user from other projects and from any live project room, removes invitations sent to their email, and deletes the project messages they wrote. Deleting a user also deletes their cloud diagrams, their versions and their share snapshots, and removes their diagram memberships, after the workspace cleanup and before the User row is deleted. Then the `User` document is deleted, followed by that user's posts, comments and direct messages. If the workspace cleanup fails, the `User` row is left in place so that Clerk's webhook retry can run it again.
+Deleting a Clerk user cascades. The workspace cleanup runs first: it deletes the projects that user owns along with their canvases and chat, removes the user from other projects and from any live project room, removes invitations sent to their email, and deletes the project messages they wrote. Deleting a user also deletes their cloud diagrams, their versions and their share snapshots, and removes their diagram memberships and the diagram invitations addressed to their email (without changing those diagrams' `lastModified`), after the workspace cleanup and before the User row is deleted. Then the `User` document is deleted, followed by that user's posts, comments and direct messages. If the workspace cleanup fails, the `User` row is left in place so that Clerk's webhook retry can run it again.
 
 ## Socket.io Events
 
@@ -984,10 +1023,17 @@ Collection name: `diagrams`. `content` is the diagram as a JSON string. The serv
     role:     String (required, enum: "editor" | "viewer"),
     addedAt:  Date (default: Date.now)
   }],
+  invites:    [{                      // default: []; pending invitations by email
+    _id:       ObjectId,
+    email:     String (required, lowercase, trimmed),
+    role:      String (required, enum: "editor" | "viewer"),
+    invitedBy: ObjectId (ref: User, required),
+    createdAt: Date (default: Date.now)
+  }],
   createdAt:  Date,
   updatedAt:  Date
 }
-Indexes: { diagramId: 1 } unique, { owner: 1 }, { "members.user": 1 }
+Indexes: { diagramId: 1 } unique, { owner: 1 }, { "members.user": 1 }, { "invites.email": 1 }
 ```
 
 `content` holds `{ tables, references, notes, areas, views, enums, types, sqlHeader, pan, zoom }` in that key order. `sizeBytes` is the UTF-8 length of that string. `updatedAt` is the `lastModified` the client shows. An update is stored only when `revision` still equals the caller's `baseRevision`, and the stored revision then increases by 1.

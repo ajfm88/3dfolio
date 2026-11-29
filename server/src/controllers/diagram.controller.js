@@ -1,7 +1,7 @@
 import Diagram from "../models/diagram.model.js";
 import User from "../models/user.model.js";
 import { deleteDiagramAndContent } from "../lib/diagramCleanup.js";
-import { DIAGRAM_NOT_FOUND, loadDiagram, ownedBytes } from "../lib/diagramStore.js";
+import { DIAGRAM_NOT_FOUND, claimInvites, loadDiagram, ownedBytes } from "../lib/diagramStore.js";
 import {
   MAX_OWNED_DIAGRAMS,
   can,
@@ -36,6 +36,7 @@ async function readOwners(ownerIds) {
 }
 
 export async function listDiagrams(req, res) {
+  await claimInvites(req.user);
   const me = req.user._id;
   const diagrams = await Diagram.find({
     $or: [{ owner: me }, { "members.user": me }],

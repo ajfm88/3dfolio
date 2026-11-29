@@ -508,7 +508,7 @@ describe("Diagram schema", () => {
     );
   });
 
-  it("indexes diagramId as unique, plus owner and members.user", () => {
+  it("indexes diagramId as unique, plus owner, members.user and invites.email", () => {
     assert.equal(Diagram.schema.path("diagramId").options.unique, true);
     assert.equal(Diagram.schema.path("owner").options.index, true);
     const indexes = Diagram.schema.indexes().map(([keys, options]) => [keys, options.unique === true]);
@@ -516,7 +516,25 @@ describe("Diagram schema", () => {
       [{ diagramId: 1 }, true],
       [{ owner: 1 }, false],
       [{ "members.user": 1 }, false],
+      [{ "invites.email": 1 }, false],
     ]);
+  });
+
+  it("stores invites with the member roles, a normalized email, and an empty default", () => {
+    const role = Diagram.schema.path("invites").schema.path("role");
+    assert.deepEqual([...role.enumValues], DIAGRAM_MEMBER_ROLES);
+    const email = Diagram.schema.path("invites").schema.path("email");
+    assert.equal(email.options.lowercase, true);
+    assert.equal(email.options.trim, true);
+    const diagram = new Diagram({
+      diagramId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      owner: ownerId,
+      name: "Billing",
+      database: "generic",
+      content: "{}",
+      sizeBytes: 2,
+    });
+    assert.deepEqual(diagram.invites.toObject(), []);
   });
 
   it("defaults revision and members", async () => {

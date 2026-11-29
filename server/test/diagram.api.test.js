@@ -82,6 +82,10 @@ function matchDoc(doc, filter) {
       if (typeof value !== "number") throw new Error("unsupported revision filter");
       return doc.revision === value;
     }
+    if (key === "invites.email") {
+      if (typeof value !== "string") throw new Error("unsupported invites.email filter");
+      return (doc.invites || []).some((invite) => invite.email === value);
+    }
     throw new Error(`unsupported filter key ${key}`);
   });
 }
@@ -249,6 +253,93 @@ function applyUpdate(doc, update) {
   }
 }
 
+// Matcher for the membership writes. MongoDB semantics for a missing array:
+// $size, $all and $elemMatch do not match it, $exists: false does.
+function arrayCondition(list, condition) {
+  return Object.entries(condition).every(([operator, value]) => {
+    if (operator === "$exists") return value ? list !== undefined : list === undefined;
+    if (list === undefined) {
+      if (["$size", "$all", "$elemMatch"].includes(operator)) return false;
+      throw new Error(`unsupported array operator ${operator}`);
+    }
+    if (operator === "$size") return list.length === value;
+    if (operator === "$elemMatch") return list.some((element) => subsetMatches(element, value));
+    if (operator === "$all") {
+      return value.every((clause) => {
+        if (!clause.$elemMatch) throw new Error("unsupported $all clause");
+        return list.some((element) => subsetMatches(element, clause.$elemMatch));
+      });
+    }
+    throw new Error(`unsupported array operator ${operator}`);
+  });
+}
+
+function plainOrNot(actual, value, label) {
+  if (value && typeof value === "object" && typeof value.toHexString !== "function") {
+    const keys = Object.keys(value);
+    if (keys.length !== 1 || keys[0] !== "$ne") throw new Error(`unsupported ${label} operator`);
+    return !same(actual, value.$ne);
+  }
+  return same(actual, value);
+}
+
+function matchMemberFilter(doc, filter) {
+  return Object.entries(filter).every(([key, value]) => {
+    if (key === "$and") return value.every((part) => matchMemberFilter(doc, part));
+    if (key === "$or") return value.some((part) => matchMemberFilter(doc, part));
+    if (key === "_id") {
+      if (isOperator(value)) throw new Error("unsupported _id operator");
+      return same(doc._id, value);
+    }
+    if (key === "owner") return plainOrNot(doc.owner, value, "owner");
+    if (key === "members.user") {
+      const members = doc.members || [];
+      if (value && typeof value === "object" && typeof value.toHexString !== "function") {
+        const keys = Object.keys(value);
+        if (keys.length !== 1 || keys[0] !== "$ne") throw new Error("unsupported members.user operator");
+        return !members.some((entry) => same(entry.user, value.$ne));
+      }
+      return members.some((entry) => same(entry.user, value));
+    }
+    if (key === "members") return arrayCondition(doc.members, value);
+    if (key === "invites") return arrayCondition(doc.invites, value);
+    throw new Error(`unsupported member filter key ${key}`);
+  });
+}
+
+function applyMemberUpdate(doc, update, options) {
+  for (const [operator, body] of Object.entries(update)) {
+    if (operator === "$push") {
+      for (const [path, value] of Object.entries(body)) {
+        if (path !== "members" && path !== "invites") throw new Error(`unsupported $push path ${path}`);
+        if (!Array.isArray(doc[path])) doc[path] = [];
+        doc[path].push(clone(value));
+      }
+    } else if (operator === "$pull") {
+      for (const [path, condition] of Object.entries(body)) {
+        if (path !== "members" && path !== "invites") throw new Error(`unsupported $pull path ${path}`);
+        if (isOperator(condition)) throw new Error(`unsupported $pull ${path}`);
+        if (Array.isArray(doc[path])) {
+          doc[path] = doc[path].filter((element) => !subsetMatches(element, condition));
+        }
+      }
+    } else if (operator === "$set") {
+      for (const [path, value] of Object.entries(body)) {
+        const parsed = /^members\.\$\[(\w+)\]\.role$/.exec(path);
+        if (!parsed) throw new Error(`unsupported $set path ${path}`);
+        const filters = (options.arrayFilters || []).filter((item) => Object.hasOwn(item, `${parsed[1]}.user`));
+        if (filters.length !== 1) throw new Error("missing arrayFilters");
+        const target = filters[0][`${parsed[1]}.user`];
+        for (const element of doc.members || []) {
+          if (same(element.user, target)) element.role = value;
+        }
+      }
+    } else {
+      throw new Error(`unsupported update operator ${operator}`);
+    }
+  }
+}
+
 function createApp() {
   const app = express();
   app.use(express.json({ limit: "2mb" }));
@@ -347,6 +438,8 @@ describe("diagram routes", { concurrency: false }, () => {
       createdAt: extra.createdAt ?? new Date("2026-11-01T00:00:00.000Z"),
       updatedAt: extra.updatedAt ?? new Date("2026-11-01T00:00:00.000Z"),
     };
+    // Diagrams saved before invitations existed have no invites field.
+    if (extra.invites) doc.invites = extra.invites;
     state.diagrams.set(hex(doc._id), doc);
     return doc;
   }
@@ -437,6 +530,8 @@ describe("diagram routes", { concurrency: false }, () => {
       events: [],
       versionSeq: 0,
       shareCreateConflict: null,
+      memberWrites: [],
+      beforeMemberWrite: null,
       createError: null,
       disappearBeforeUpdate: false,
     };
@@ -572,6 +667,16 @@ describe("diagram routes", { concurrency: false }, () => {
       return { matchedCount: 1, modifiedCount: 1 };
     });
 
+    install(Diagram, "findOneAndUpdate", (filter, update, options) => {
+      state.memberWrites.push({ filter, update, options });
+      if (typeof state.beforeMemberWrite === "function") state.beforeMemberWrite();
+      const doc = [...state.diagrams.values()].find((candidate) => matchMemberFilter(candidate, filter));
+      if (doc) applyMemberUpdate(doc, update, options ?? {});
+      // Like Mongoose with schema timestamps: updatedAt moves unless timestamps is false.
+      if (doc && options?.timestamps !== false) doc.updatedAt = new Date("2026-11-28T09:00:00.000Z");
+      return { lean: () => Promise.resolve(doc ? clone(doc) : null) };
+    });
+
     install(Diagram, "deleteOne", async (filter) => {
       state.events.push("diagram.deleteOne");
       state.deletes.push(filter);
@@ -581,12 +686,13 @@ describe("diagram routes", { concurrency: false }, () => {
       return { deletedCount: 1 };
     });
 
-    install(Diagram, "updateMany", async (filter, update) => {
-      state.updateMany.push({ filter, update });
+    install(Diagram, "updateMany", async (filter, update, options) => {
+      state.updateMany.push({ filter, update, options });
       let matched = 0;
       for (const doc of state.diagrams.values()) {
         if (!matchDoc(doc, filter)) continue;
         applyUpdate(doc, update);
+        if (options?.timestamps !== false) doc.updatedAt = new Date("2026-11-28T09:00:00.000Z");
         matched += 1;
       }
       return { matchedCount: matched, modifiedCount: matched };
@@ -842,7 +948,7 @@ describe("diagram routes", { concurrency: false }, () => {
     return state.diagrams.get(hex(doc._id));
   }
 
-  it("registers the eleven routes behind protectRoute", () => {
+  it("registers the sixteen routes behind protectRoute", () => {
     const paths = diagramRouter.stack
       .filter((layer) => layer.route)
       .map((layer) => `${Object.keys(layer.route.methods)[0]} ${layer.route.path}`);
@@ -859,6 +965,11 @@ describe("diagram routes", { concurrency: false }, () => {
       "get /:diagramId/versions/:versionA/compare/:versionB",
       "put /:diagramId/share",
       "delete /:diagramId/share",
+      "get /:diagramId/members",
+      "post /:diagramId/invites",
+      "delete /:diagramId/invites/:inviteId",
+      "patch /:diagramId/members/:userId",
+      "delete /:diagramId/members/:userId",
     ]);
   });
 
@@ -903,7 +1014,7 @@ describe("diagram routes", { concurrency: false }, () => {
     );
   });
 
-  it("answers 401 signed out on all eleven routes", async () => {
+  it("answers 401 signed out on all sixteen routes", async () => {
     const diagram = addDiagram(users.owner);
     const versionId = "a".repeat(40);
     const routes = [
@@ -918,6 +1029,11 @@ describe("diagram routes", { concurrency: false }, () => {
       ["GET", `/${diagram.diagramId}/versions/${versionId}/compare/null`],
       ["PUT", `/${diagram.diagramId}/share`, { content: "{\"tables\":[]}" }],
       ["DELETE", `/${diagram.diagramId}/share`],
+      ["GET", `/${diagram.diagramId}/members`],
+      ["POST", `/${diagram.diagramId}/invites`, { email: "a@example.com", role: "viewer" }],
+      ["DELETE", `/${diagram.diagramId}/invites/${"a".repeat(24)}`],
+      ["PATCH", `/${diagram.diagramId}/members/${"a".repeat(24)}`, { role: "viewer" }],
+      ["DELETE", `/${diagram.diagramId}/members/${"a".repeat(24)}`],
     ];
     for (const [method, path, body] of routes) {
       const response = await call(null, method, path, body);
@@ -987,7 +1103,7 @@ describe("diagram routes", { concurrency: false }, () => {
       });
       assert.equal(response.body.diagrams[0].name, shared.name);
 
-      const listRead = state.reads.find((read) => read.op === "find");
+      const listRead = state.reads.find((read) => read.op === "find" && read.select === "-content");
       assert.equal(listRead.select, "-content");
       assert.deepEqual(listRead.sort, { updatedAt: -1 });
       assert.equal(hex(listRead.filter.$or[0].owner), hex(users.owner._id));
@@ -1001,7 +1117,8 @@ describe("diagram routes", { concurrency: false }, () => {
       assert.equal(response.status, 200);
       assert.deepEqual(response.body, { userId: hex(users.owner._id), diagrams: [] });
       assert.equal(state.userFinds.length, 0);
-      assert.equal(state.reads[0].select, "-content");
+      const listRead = state.reads.find((read) => read.op === "find" && read.select === "-content");
+      assert.equal(listRead.select, "-content");
     });
   });
 
@@ -1386,9 +1503,13 @@ describe("diagram routes", { concurrency: false }, () => {
       assert.equal(hex(state.deletes[0]._id), hex(owned._id));
       assert.equal(hex(state.deletes[0].owner), hex(users.owner._id));
       assert.equal(state.diagrams.has(hex(owned._id)), false);
-      assert.equal(state.updateMany.length, 1);
+      assert.equal(state.updateMany.length, 2);
       assert.equal(hex(state.updateMany[0].filter["members.user"]), hex(users.owner._id));
       assert.equal(hex(state.updateMany[0].update.$pull.members.user), hex(users.owner._id));
+      assert.deepEqual(state.updateMany[1].filter, { "invites.email": "owner@example.com" });
+      assert.deepEqual(state.updateMany[1].update, { $pull: { invites: { email: "owner@example.com" } } });
+      assert.deepEqual(state.updateMany.map((entry) => entry.options), [{ timestamps: false }, { timestamps: false }]);
+      assert.equal(stored(shared).updatedAt.getTime(), new Date("2026-11-01T00:00:00.000Z").getTime());
       assert.deepEqual(stored(shared).members.map((entry) => hex(entry.user)), [hex(users.viewer._id)]);
       assert.equal(stored(unrelated).members.length, 0);
       assert.equal(state.diagrams.has(hex(unrelated._id)), true);
@@ -1866,6 +1987,503 @@ describe("diagram routes", { concurrency: false }, () => {
       const removed = await callShare(`/${share.shareId}`);
       assert.equal(removed.status, 404);
       assert.deepEqual(removed.body, { message: "Share not found" });
+    });
+  });
+
+  describe("members and invitations", () => {
+    const MISSING_FIELD = '"$exists":false';
+
+    function pending(email, role, by, extra = {}) {
+      return {
+        _id: newId(),
+        email,
+        role,
+        invitedBy: by._id,
+        createdAt: new Date("2026-11-21T00:00:00.000Z"),
+        ...extra,
+      };
+    }
+
+    function listReads() {
+      return state.reads.filter((read) => read.op === "find" && read.select === "-content");
+    }
+
+    function claimReads() {
+      return state.reads.filter((read) => read.op === "find" && read.filter["invites.email"] !== undefined);
+    }
+
+    it("claims an invitation on list and keeps updatedAt", async () => {
+      const invitee = person("invitee", "Invitee@Example.com");
+      const diagram = addDiagram(users.owner, {
+        invites: [pending("invitee@example.com", "editor", users.owner)],
+        updatedAt: new Date("2026-11-05T00:00:00.000Z"),
+      });
+
+      const response = await call(invitee, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.diagrams.length, 1);
+      assert.equal(response.body.diagrams[0].diagramId, ID_A);
+      assert.equal(response.body.diagrams[0].role, "editor");
+      assert.equal(response.body.diagrams[0].lastModified, "2026-11-05T00:00:00.000Z");
+      assert.deepEqual(claimReads()[0].filter, { "invites.email": "invitee@example.com" });
+      assert.equal(claimReads()[0].select, "_id owner members invites");
+      assert.equal(stored(diagram).invites.length, 0);
+      assert.equal(stored(diagram).members.length, 1);
+      assert.equal(hex(stored(diagram).members[0].user), hex(invitee._id));
+      assert.equal(stored(diagram).members[0].role, "editor");
+      assert.ok(stored(diagram).members[0].addedAt instanceof Date);
+      assert.equal(state.memberWrites.length, 1);
+      assert.equal(state.memberWrites[0].options.timestamps, false);
+      assert.equal(time(stored(diagram).updatedAt), time("2026-11-05T00:00:00.000Z"));
+      assert.equal(stored(diagram).revision, 1);
+    });
+
+    it("pulls an invitation for someone who is already a member and keeps their role", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.viewer, "viewer")],
+        invites: [pending("viewer@example.com", "editor", users.owner)],
+      });
+      const response = await call(users.viewer, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.diagrams[0].role, "viewer");
+      assert.equal(stored(diagram).invites.length, 0);
+      assert.equal(stored(diagram).members.length, 1);
+      assert.equal(stored(diagram).members[0].role, "viewer");
+      assert.equal(state.memberWrites.length, 1);
+      assert.equal(state.memberWrites[0].update.$push, undefined);
+    });
+
+    it("pulls an invitation addressed to the owner without adding a member", async () => {
+      const diagram = addDiagram(users.owner, {
+        invites: [pending("owner@example.com", "viewer", users.editor)],
+      });
+      const response = await call(users.owner, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.equal(response.body.diagrams[0].role, "owner");
+      assert.equal(stored(diagram).invites.length, 0);
+      assert.equal(stored(diagram).members.length, 0);
+    });
+
+    it("claims two diagrams in one list, and a second invite for the same diagram", async () => {
+      const first = addDiagram(users.owner, {
+        diagramId: ID_A,
+        invites: [
+          pending("viewer@example.com", "viewer", users.owner),
+          pending("viewer@example.com", "editor", users.owner),
+        ],
+      });
+      const second = addDiagram(users.editor, {
+        diagramId: ID_B,
+        invites: [pending("viewer@example.com", "editor", users.editor)],
+      });
+      const response = await call(users.viewer, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.diagrams.map((item) => item.diagramId).sort(), [ID_A, ID_B]);
+      assert.equal(stored(first).invites.length, 0);
+      assert.equal(stored(second).invites.length, 0);
+      assert.equal(stored(first).members.length, 1);
+      assert.equal(stored(first).members[0].role, "viewer");
+      assert.equal(stored(second).members[0].role, "editor");
+    });
+
+    it("reads nothing for the claim when the account email is not valid", async () => {
+      const broken = person("broken", "not-an-email");
+      addDiagram(users.owner, { invites: [pending("not-an-email", "viewer", users.owner)] });
+      const response = await call(broken, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.diagrams, []);
+      assert.equal(claimReads().length, 0);
+      assert.equal(state.memberWrites.length, 0);
+    });
+
+    it("lists on when an invitation disappears before the claim write", async () => {
+      const diagram = addDiagram(users.owner, {
+        invites: [pending("viewer@example.com", "viewer", users.owner)],
+      });
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).invites = [];
+      };
+      const response = await call(users.viewer, "GET", "/");
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body.diagrams, []);
+      assert.equal(stored(diagram).members.length, 0);
+    });
+
+    it("does not show an unclaimed diagram to the invitee", async () => {
+      addDiagram(users.owner, { invites: [pending("viewer@example.com", "viewer", users.owner)] });
+      const response = await call(users.viewer, "GET", `/${ID_A}`);
+      assert.equal(response.status, 404);
+      assert.deepEqual(response.body, { message: "Diagram not found" });
+    });
+
+    it("lists the owner and members for every role, and invites for the owner only", async () => {
+      const ghostId = newId();
+      const diagram = addDiagram(users.owner, {
+        members: [
+          member(users.editor, "editor"),
+          member(users.viewer, "viewer"),
+          { user: ghostId, role: "viewer", addedAt: new Date("2026-11-22T00:00:00.000Z") },
+        ],
+        invites: [pending("new@example.com", "viewer", users.owner)],
+      });
+
+      const asOwner = await call(users.owner, "GET", `/${ID_A}/members`);
+      assert.equal(asOwner.status, 200);
+      assert.deepEqual(asOwner.body, {
+        diagramId: ID_A,
+        role: "owner",
+        owner: { id: hex(users.owner._id), username: "owner", email: "owner@example.com" },
+        members: [
+          {
+            id: hex(users.editor._id),
+            username: "editor",
+            email: "editor@example.com",
+            role: "editor",
+            addedAt: "2026-11-20T00:00:00.000Z",
+          },
+          {
+            id: hex(users.viewer._id),
+            username: "viewer",
+            email: "viewer@example.com",
+            role: "viewer",
+            addedAt: "2026-11-20T00:00:00.000Z",
+          },
+          { id: hex(ghostId), username: "", email: "", role: "viewer", addedAt: "2026-11-22T00:00:00.000Z" },
+        ],
+        invites: [{
+          id: hex(diagram.invites[0]._id),
+          email: "new@example.com",
+          role: "viewer",
+          createdAt: "2026-11-21T00:00:00.000Z",
+        }],
+      });
+      for (const user of [users.editor, users.viewer]) {
+        const response = await call(user, "GET", `/${ID_A}/members`);
+        assert.equal(response.status, 200);
+        assert.deepEqual(response.body.invites, []);
+        assert.deepEqual(response.body.members, asOwner.body.members);
+        assert.deepEqual(response.body.owner, asOwner.body.owner);
+      }
+      assert.equal((await call(users.editor, "GET", `/${ID_A}/members`)).body.role, "editor");
+
+      for (const path of [`/${ID_A}/members`, "/not-a-uuid/members", `/${ID_B}/members`]) {
+        const response = await call(users.outsider, "GET", path);
+        assert.equal(response.status, 404);
+        assert.deepEqual(response.body, { message: "Diagram not found" });
+      }
+    });
+
+    it("invites on a diagram saved without an invites field", async () => {
+      const diagram = addDiagram(users.owner);
+      assert.equal(Object.hasOwn(diagram, "invites"), false);
+
+      const first = await call(users.owner, "POST", `/${ID_A}/invites`, {
+        email: "  New@Example.com ",
+        role: "editor",
+        invitedBy: "ignored",
+        _id: "ignored",
+      });
+      assert.equal(first.status, 201);
+      assert.deepEqual(Object.keys(first.body), ["invite"]);
+      assert.deepEqual(Object.keys(first.body.invite).sort(), ["createdAt", "email", "id", "role"]);
+      assert.equal(first.body.invite.email, "new@example.com");
+      assert.equal(first.body.invite.role, "editor");
+      assert.equal(stored(diagram).invites.length, 1);
+      assert.equal(stored(diagram).invites[0].email, "new@example.com");
+      assert.equal(hex(stored(diagram).invites[0].invitedBy), hex(users.owner._id));
+      assert.equal(hex(stored(diagram).invites[0]._id), first.body.invite.id);
+      assert.ok(JSON.stringify(state.memberWrites[0].filter).includes(MISSING_FIELD));
+
+      const second = await call(users.owner, "POST", `/${ID_A}/invites`, { email: "second@example.com", role: "viewer" });
+      assert.equal(second.status, 201);
+      assert.equal(stored(diagram).invites.length, 2);
+      assert.equal(JSON.stringify(state.memberWrites[1].filter).includes(MISSING_FIELD), true);
+    });
+
+    it("checks invites in order and answers each problem", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor"), member(users.viewer, "viewer")],
+        invites: [pending("pending@example.com", "viewer", users.owner)],
+      });
+      const post = (user, body) => call(user, "POST", `/${ID_A}/invites`, body);
+      const good = { email: "new@example.com", role: "viewer" };
+
+      for (const user of [users.editor, users.viewer]) {
+        const response = await post(user, good);
+        assert.equal(response.status, 403);
+        assert.deepEqual(response.body, { message: "Only the owner can manage members" });
+      }
+      assert.equal((await post(users.outsider, good)).status, 404);
+      assert.equal(state.memberWrites.length, 0);
+
+      assert.deepEqual((await post(users.owner, { email: "nope", role: "viewer" })).body, {
+        message: "Email must be a valid address",
+      });
+      assert.deepEqual((await post(users.owner, { email: "new@example.com", role: "owner" })).body, {
+        message: "Role must be editor or viewer",
+      });
+      const self = await post(users.owner, { email: "OWNER@example.com", role: "viewer" });
+      assert.equal(self.status, 400);
+      assert.deepEqual(self.body, { message: "You cannot invite yourself" });
+      const already = await post(users.owner, { email: "EDITOR@Example.com", role: "viewer" });
+      assert.equal(already.status, 400);
+      assert.deepEqual(already.body, { message: "This person is already a member" });
+      const invited = await post(users.owner, { email: "Pending@example.com", role: "editor" });
+      assert.equal(invited.status, 400);
+      assert.deepEqual(invited.body, { message: "This email is already invited" });
+      assert.equal(state.memberWrites.length, 0);
+      assert.equal(stored(diagram).invites.length, 1);
+    });
+
+    it("limits members plus invites to ten seats", async () => {
+      const nine = [];
+      for (let index = 0; index < 9; index += 1) nine.push(person(`m${index}`, `m${index}@example.com`));
+      const full = addDiagram(users.owner, {
+        diagramId: ID_A,
+        members: nine.map((user) => member(user, "viewer")),
+        invites: [pending("pending@example.com", "viewer", users.owner)],
+      });
+      const refused = await call(users.owner, "POST", `/${ID_A}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(refused.status, 400);
+      assert.deepEqual(refused.body, { message: "A diagram can have at most 10 members and pending invites" });
+      assert.equal(stored(full).invites.length, 1);
+
+      addDiagram(users.owner, {
+        diagramId: ID_B,
+        members: nine.map((user) => member(user, "viewer")),
+      });
+      const allowed = await call(users.owner, "POST", `/${ID_B}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(allowed.status, 201);
+    });
+
+    it("refuses an invite when the owner account has no valid email", async () => {
+      const broken = person("broken", "not-an-email");
+      addDiagram(broken);
+      const response = await call(broken, "POST", `/${ID_A}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { message: "Your account needs a valid email address" });
+      assert.equal(state.memberWrites.length, 0);
+    });
+
+    it("answers a conflict when a member is added during the invite", async () => {
+      const diagram = addDiagram(users.owner);
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).members.push(member(users.viewer, "viewer"));
+      };
+      const response = await call(users.owner, "POST", `/${ID_A}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { message: "Diagram members changed. Please try again." });
+      assert.equal(Object.hasOwn(stored(diagram), "invites"), false);
+      assert.equal(state.memberWrites.length, 1);
+    });
+
+    it("answers already invited when the same email is invited during the invite", async () => {
+      const diagram = addDiagram(users.owner);
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).invites = [pending("new@example.com", "viewer", users.owner)];
+      };
+      const response = await call(users.owner, "POST", `/${ID_A}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { message: "This email is already invited" });
+      assert.equal(stored(diagram).invites.length, 1);
+    });
+
+    it("answers not found when the diagram is gone during the invite", async () => {
+      const diagram = addDiagram(users.owner);
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        state.diagrams.clear();
+      };
+      const gone = await call(users.owner, "POST", `/${ID_A}/invites`, { email: "new@example.com", role: "viewer" });
+      assert.equal(gone.status, 404);
+      assert.equal(state.diagrams.has(hex(diagram._id)), false);
+    });
+
+    it("revokes an invitation", async () => {
+      const keep = pending("keep@example.com", "viewer", users.owner);
+      const drop = pending("drop@example.com", "viewer", users.owner);
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor")],
+        invites: [keep, drop],
+      });
+      const forbidden = await call(users.editor, "DELETE", `/${ID_A}/invites/${hex(drop._id)}`);
+      assert.equal(forbidden.status, 403);
+      assert.deepEqual(forbidden.body, { message: "Only the owner can manage members" });
+      assert.equal(state.memberWrites.length, 0);
+
+      for (const bad of [hex(newId()), "not-an-id"]) {
+        const response = await call(users.owner, "DELETE", `/${ID_A}/invites/${bad}`);
+        assert.equal(response.status, 404);
+        assert.deepEqual(response.body, { message: "Invitation not found" });
+      }
+      assert.equal(state.memberWrites.length, 0);
+
+      const response = await call(users.owner, "DELETE", `/${ID_A}/invites/${hex(drop._id)}`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body, { message: "Invitation revoked" });
+      assert.deepEqual(stored(diagram).invites.map((item) => item.email), ["keep@example.com"]);
+    });
+
+    it("answers a conflict when the invitations change during the revoke", async () => {
+      const drop = pending("drop@example.com", "viewer", users.owner);
+      const diagram = addDiagram(users.owner, { invites: [drop] });
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).invites.push(pending("other@example.com", "viewer", users.owner));
+      };
+      const response = await call(users.owner, "DELETE", `/${ID_A}/invites/${hex(drop._id)}`);
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { message: "Diagram members changed. Please try again." });
+    });
+
+    it("changes a member's role", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor"), member(users.viewer, "viewer")],
+      });
+      const target = hex(users.editor._id);
+      const response = await call(users.owner, "PATCH", `/${ID_A}/members/${target}`, { role: "viewer" });
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.body, { member: { id: target, role: "viewer" } });
+      assert.deepEqual(stored(diagram).members.map((entry) => entry.role), ["viewer", "viewer"]);
+      const arrayFilter = state.memberWrites[0].options.arrayFilters[0]["target.user"];
+      assert.ok(arrayFilter instanceof mongoose.Types.ObjectId);
+      assert.equal(hex(arrayFilter), target);
+
+      const same = await call(users.owner, "PATCH", `/${ID_A}/members/${target}`, { role: "viewer" });
+      assert.equal(same.status, 200);
+    });
+
+    it("refuses invalid role changes", async () => {
+      const diagram = addDiagram(users.owner, { members: [member(users.editor, "editor")] });
+      const patch = (user, userId, body) => call(user, "PATCH", `/${ID_A}/members/${userId}`, body);
+      const target = hex(users.editor._id);
+
+      const owner = await patch(users.owner, hex(users.owner._id), { role: "viewer" });
+      assert.equal(owner.status, 400);
+      assert.deepEqual(owner.body, { message: "The owner's role cannot be changed" });
+      for (const bad of [hex(users.outsider._id), "not-an-id"]) {
+        const response = await patch(users.owner, bad, { role: "viewer" });
+        assert.equal(response.status, 404);
+        assert.deepEqual(response.body, { message: "Member not found" });
+      }
+      const role = await patch(users.owner, target, { role: "owner" });
+      assert.equal(role.status, 400);
+      assert.deepEqual(role.body, { message: "Role must be editor or viewer" });
+      const forbidden = await patch(users.editor, target, { role: "viewer" });
+      assert.equal(forbidden.status, 403);
+      assert.deepEqual(forbidden.body, { message: "Only the owner can manage members" });
+      assert.equal(state.memberWrites.length, 0);
+      assert.equal(stored(diagram).members[0].role, "editor");
+    });
+
+    it("answers a conflict when members change during a role change", async () => {
+      const diagram = addDiagram(users.owner, { members: [member(users.editor, "editor")] });
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).members.push(member(users.viewer, "viewer"));
+      };
+      const response = await call(users.owner, "PATCH", `/${ID_A}/members/${hex(users.editor._id)}`, { role: "viewer" });
+      assert.equal(response.status, 400);
+      assert.deepEqual(response.body, { message: "Diagram members changed. Please try again." });
+      assert.equal(stored(diagram).members[0].role, "editor");
+    });
+
+    it("lets the owner remove a member and a member leave", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor"), member(users.viewer, "viewer")],
+      });
+      const removed = await call(users.owner, "DELETE", `/${ID_A}/members/${hex(users.editor._id)}`);
+      assert.equal(removed.status, 200);
+      assert.deepEqual(removed.body, { message: "Member removed" });
+      assert.deepEqual(stored(diagram).members.map((entry) => hex(entry.user)), [hex(users.viewer._id)]);
+
+      const left = await call(users.viewer, "DELETE", `/${ID_A}/members/${hex(users.viewer._id)}`);
+      assert.equal(left.status, 200);
+      assert.deepEqual(left.body, { message: "Diagram left" });
+      assert.equal(stored(diagram).members.length, 0);
+      const after = await call(users.viewer, "GET", `/${ID_A}`);
+      assert.equal(after.status, 404);
+      assert.deepEqual(after.body, { message: "Diagram not found" });
+    });
+
+    it("refuses removals that are not allowed", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor"), member(users.viewer, "viewer")],
+      });
+      const remove = (user, userId) => call(user, "DELETE", `/${ID_A}/members/${userId}`);
+
+      for (const target of [hex(users.viewer._id), hex(users.outsider._id), "not-an-id"]) {
+        const response = await remove(users.editor, target);
+        assert.equal(response.status, 403);
+        assert.deepEqual(response.body, { message: "Only the owner can manage members" });
+      }
+      assert.equal(state.memberWrites.length, 0);
+
+      const self = await remove(users.owner, hex(users.owner._id));
+      assert.equal(self.status, 400);
+      assert.deepEqual(self.body, { message: "The owner cannot leave the diagram" });
+      for (const bad of [hex(users.outsider._id), "not-an-id"]) {
+        const response = await remove(users.owner, bad);
+        assert.equal(response.status, 404);
+        assert.deepEqual(response.body, { message: "Member not found" });
+      }
+      assert.equal(state.memberWrites.length, 0);
+      assert.equal(stored(diagram).members.length, 2);
+    });
+
+    it("answers not found when a leaving member was removed during the leave", async () => {
+      const diagram = addDiagram(users.owner, { members: [member(users.viewer, "viewer")] });
+      state.beforeMemberWrite = () => {
+        state.beforeMemberWrite = null;
+        stored(diagram).members = [];
+      };
+      const response = await call(users.viewer, "DELETE", `/${ID_A}/members/${hex(users.viewer._id)}`);
+      assert.equal(response.status, 404);
+      assert.deepEqual(response.body, { message: "Diagram not found" });
+    });
+
+    it("never changes updatedAt or revision, and always passes the member write options", async () => {
+      const diagram = addDiagram(users.owner, {
+        members: [member(users.editor, "editor"), member(users.viewer, "viewer")],
+        invites: [pending("drop@example.com", "viewer", users.owner)],
+        updatedAt: new Date("2026-11-05T00:00:00.000Z"),
+        revision: 4,
+      });
+      const invitee = person("invitee", "invitee@example.com");
+      await call(users.owner, "POST", `/${ID_A}/invites`, { email: "invitee@example.com", role: "editor" });
+      await call(users.owner, "PATCH", `/${ID_A}/members/${hex(users.editor._id)}`, { role: "viewer" });
+      await call(users.owner, "DELETE", `/${ID_A}/invites/${hex(diagram.invites[0]._id)}`);
+      await call(invitee, "GET", "/");
+      await call(users.viewer, "DELETE", `/${ID_A}/members/${hex(users.viewer._id)}`);
+      await call(users.owner, "DELETE", `/${ID_A}/members/${hex(users.editor._id)}`);
+
+      assert.equal(state.memberWrites.length, 6);
+      for (const write of state.memberWrites) {
+        assert.equal(write.options.returnDocument, "after");
+        assert.equal(write.options.runValidators, true);
+        assert.equal(write.options.timestamps, false);
+      }
+      assert.equal(time(stored(diagram).updatedAt), time("2026-11-05T00:00:00.000Z"));
+      assert.equal(stored(diagram).revision, 4);
+    });
+
+    it("pulls invitations addressed to a deleted user from other owners' diagrams", async () => {
+      const diagram = addDiagram(users.owner, {
+        invites: [
+          pending("editor@example.com", "viewer", users.owner),
+          pending("other@example.com", "viewer", users.owner),
+        ],
+      });
+      const untouched = addDiagram(users.viewer, { diagramId: ID_B });
+
+      await deleteUserDiagramData(users.editor);
+
+      assert.deepEqual(stored(diagram).invites.map((item) => item.email), ["other@example.com"]);
+      assert.equal(Object.hasOwn(stored(untouched), "invites"), false);
+      assert.deepEqual(state.updateMany[1].filter, { "invites.email": "editor@example.com" });
     });
   });
 

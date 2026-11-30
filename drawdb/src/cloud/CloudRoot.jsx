@@ -8,6 +8,7 @@ import { authTransition, createCloudCore } from "./cloudCore";
 import { cloudApi } from "./client";
 import { localStore } from "./localStore";
 import AuthButton from "./AuthButton";
+import MembersButton from "./MembersButton";
 
 const CLERK_WAIT_MS = 5000;
 
@@ -51,6 +52,7 @@ function CloudGate({ children }) {
     [],
   );
   const authSlot = useMemo(() => <AuthButton />, []);
+  const membersSlot = useMemo(() => <MembersButton core={core} />, [core]);
 
   const value = useMemo(
     () =>
@@ -61,10 +63,11 @@ function CloudGate({ children }) {
             cloudSave: core.save,
             cloudDelete: core.remove,
             cloudCurrentUserId: cloudUserId,
+            "header-actions-start": membersSlot,
             "header-actions-end": authSlot,
           }
         : { "header-actions-end": authSlot },
-    [mode, core, cloudUserId, authSlot],
+    [mode, core, cloudUserId, authSlot, membersSlot],
   );
 
   if (mode === null) {

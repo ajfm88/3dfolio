@@ -59,6 +59,15 @@ export function createCloudApi({ baseUrl, getToken }) {
     deleteShare: async (id) => {
       await http.delete(`${path(id)}/share`);
     },
+    listMembers: async (id) => (await http.get(`${path(id)}/members`)).data,
+    invite: async (id, { email, role }) =>
+      (await http.post(`${path(id)}/invites`, { email, role })).data,
+    revokeInvite: async (id, inviteId) =>
+      (await http.delete(`${path(id)}/invites/${encodeURIComponent(inviteId)}`)).data,
+    setMemberRole: async (id, userId, role) =>
+      (await http.patch(`${path(id)}/members/${encodeURIComponent(userId)}`, { role })).data,
+    removeMember: async (id, userId) =>
+      (await http.delete(`${path(id)}/members/${encodeURIComponent(userId)}`)).data,
   };
 }
 

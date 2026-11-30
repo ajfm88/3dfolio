@@ -185,3 +185,32 @@ test("the share reader without a base URL rejects and sends nothing", async () =
   await assert.rejects(createShareReader({ baseUrl: "" })("abc"), /not available/);
   assert.equal(seen.length, 0);
 });
+
+const memberRequests = [
+  ["listMembers", ["d/1"], "GET", "members", null],
+  ["invite", ["d/1", { email: "ana@example.com", role: "editor", ignored: true }], "POST",
+    "invites", { email: "ana@example.com", role: "editor" }],
+  ["revokeInvite", ["d/1", "i/1"], "DELETE", "invites/i%2F1", null],
+  ["setMemberRole", ["d/1", "u/1", "viewer"], "PATCH", "members/u%2F1", { role: "viewer" }],
+  ["removeMember", ["d/1", "u/1"], "DELETE", "members/u%2F1", null],
+];
+
+for (const [method, args, verb, path, body] of memberRequests) {
+  test(`${method} sends the encoded path, token and expected body`, async () => {
+    assert.deepEqual(await api()[method](...args), { ok: true });
+    assert.deepEqual(seen, [{
+      method: verb,
+      url: `/api/diagrams/d%2F1/${path}`,
+      authorization: "Bearer tok",
+      body,
+    }]);
+  });
+}
+
+test("invite exposes the server's error message", async () => {
+  reply = () => ({ status: 400, body: { message: "This email is already invited" } });
+  await assert.rejects(
+    api().invite("d1", { email: "ana@example.com", role: "viewer" }),
+    { message: "This email is already invited" },
+  );
+});

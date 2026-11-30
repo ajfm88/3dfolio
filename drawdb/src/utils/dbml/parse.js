@@ -1,8 +1,6 @@
 import { Parser } from "@dbml/core";
 import { Cardinality, Constraint } from "../../data/constants";
 import { inlineEnumTypeName } from "./types";
-// 3dfolio: unnamed DBML indexes get generated names
-import { nameUnnamedIndices } from "../../dbmlAssist/indexNames";
 
 const parser = new Parser();
 
@@ -58,14 +56,13 @@ function parseTable(table) {
     comment: table.note ?? "",
     color: table.headerColor ?? null,
     fields: table.fields.map((field) => parseField(field, primaryKeyColumns)),
-    // 3dfolio: unnamed DBML indexes get generated names
-    indices: nameUnnamedIndices(table.name, table.indexes
+    indices: table.indexes
       .filter((index) => !index.pk)
       .map((index) => ({
         name: index.name ?? "",
         fields: index.columns.map((column) => column.value),
         unique: !!index.unique,
-      }))),
+      })),
   };
 }
 

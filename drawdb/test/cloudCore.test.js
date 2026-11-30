@@ -51,6 +51,9 @@ function setup({ localIds = [], api = {} } = {}) {
     remove: async (id) => {
       calls.push(["remove", id]);
     },
+    removeMember: async (id, userId) => {
+      calls.push(["removeMember", id, userId]);
+    },
     ...api,
   };
   const fakeLocal = {
@@ -358,3 +361,99 @@ test("the C3 texts exist and name the way to the cloud", () => {
   }
   assert.equal(typeof MESSAGES.shareSnapshot, "string");
 });
+
+test("list caches the user id and editor role for remove", async () => {
+  const t = setup({
+    api: {
+      list: async () => ({ userId: "editor-id", diagrams: [{ diagramId: "a", role: "editor" }] }),
+    },
+  });
+  await t.core.list();
+  assert.equal(await t.core.currentUserId(), "editor-id");
+  await t.core.remove("a");
+  assert.deepEqual(t.userIds, ["editor-id"]);
+  assert.deepEqual(t.names("removeMember"), [["removeMember", "a", "editor-id"]]);
+  assert.deepEqual(t.names("remove"), []);
+});
+
+test("load caches the viewer role and remove leaves their diagram", async () => {
+  const t = setup({
+    api: { get: async () => ({ role: "viewer", revision: 1, lastModified: "2026-01-01" }) },
+  });
+  assert.equal((await t.core.load("a")).role, "viewer");
+  await t.core.remove("a");
+  assert.deepEqual(t.names("removeMember"), [["removeMember", "a", "u1"]]);
+  assert.deepEqual(t.names("remove"), []);
+  await assert.rejects(t.core.save(payload()), { code: "cloud-not-loaded" });
+});
+
+test("leave lists first when the user id is unknown and accepts a 404", async () => {
+  const t = setup({
+    api: {
+      list: async () => {
+        t.calls.push(["list"]);
+        return { userId: "u2", diagrams: [] };
+      },
+      removeMember: async (id, userId) => {
+        t.calls.push(["removeMember", id, userId]);
+        throw httpError(404);
+      },
+    },
+  });
+  await t.core.leave("a");
+  assert.deepEqual(t.calls, [["list"], ["removeMember", "a", "u2"]]);
+});
+
+test("leave propagates other errors without forgetting the loaded revision", async () => {
+  const error = httpError(400);
+  const t = setup({ api: { removeMember: async () => { throw error; } } });
+  await t.core.load("a");
+  await assert.rejects(t.core.leave("a"), (failure) => failure === error);
+  await t.core.save(payload());
+  assert.equal(t.names("update")[0][2].baseRevision, 1);
+});
+
+test("remove deletes an owner's cloud diagram", async () => {
+  const t = setup({
+    api: { get: async () => ({ role: "owner", revision: 1, lastModified: "2026-01-01" }) },
+  });
+  await t.core.load("a");
+  await t.core.remove("a");
+  assert.deepEqual(t.names("remove"), [["remove", "a"]]);
+  assert.deepEqual(t.names("removeMember"), []);
+});
+
+for (const [status, message] of [[404, MESSAGES.accessLost], [403, MESSAGES.nowViewer]]) {
+  test(`update ${status} notifies once and blocks further saves until load`, async () => {
+    const error = httpError(status);
+    let failing = true;
+    const t = setup({
+      api: {
+        update: async (id, body) => {
+          t.calls.push(["update", id, body]);
+          if (failing) throw error;
+          return { revision: body.baseRevision + 1 };
+        },
+      },
+    });
+    await t.core.load("a");
+    await assert.rejects(t.core.save(payload()), (failure) => failure === error);
+    await assert.rejects(t.core.save(payload()), {
+      code: "cloud-access-lost",
+      message: MESSAGES.accessLost,
+    });
+    assert.equal(t.names("update").length, 1);
+    assert.deepEqual(t.toasts, [{ message, sticky: true }]);
+    failing = false;
+    await t.core.load("a");
+    await t.core.save(payload());
+    assert.equal(t.names("update").length, 2);
+  });
+
+  test(`create ${status} still shows the generic save failure`, async () => {
+    const error = httpError(status);
+    const t = setup({ api: { create: async () => { throw error; } } });
+    await assert.rejects(t.core.save(payload(), { isNew: true }), (failure) => failure === error);
+    assert.deepEqual(t.toasts, [{ message: MESSAGES.saveFailed(error.message), sticky: false }]);
+  });
+}

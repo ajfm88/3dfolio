@@ -3,9 +3,15 @@ import { IdContext } from "../../Workspace";
 import { useTranslation } from "react-i18next";
 import { Button, Spin, Steps, Tag, Toast, Tooltip } from "@douyinfe/semi-ui";
 import { IconPlus } from "@douyinfe/semi-icons";
-// 3dfolio: versions come from the cloud API (cloud/client.js), not from Gists.
-import { cloudApi, VERSION_FILENAME } from "../../../cloud/client";
-import { MESSAGES, serverMessage } from "../../../cloud/cloudCore";
+import {
+  create,
+  getCommitsWithFile,
+  getVersion,
+  patch,
+  get,
+  VERSION_FILENAME,
+} from "../../../api/gists";
+import _ from "lodash";
 import { DateTime } from "luxon";
 import {
   useAreas,
@@ -18,14 +24,14 @@ import {
   useViews,
 } from "../../../hooks";
 import { databases } from "../../../data/databases";
+import { loadCache, saveCache } from "../../../utils/cache";
 import Migration from "./Migration";
 import { DB } from "../../../data/constants";
 
 const LIMIT = 10;
 
 export default function Versions({ open, title, setTitle }) {
-  // 3dfolio: gistId here is the open cloud diagram's id ("" when the diagram is not in the cloud).
-  const { cloudDiagramId: gistId, version, setVersion } = useContext(IdContext);
+  const { gistId, setGistId, version, setVersion } = useContext(IdContext);
   const { areas, setAreas } = useAreas();
   const { setLayout } = useLayout();
   const { database, tables, relationships, setTables, setRelationships } =
@@ -44,6 +50,8 @@ export default function Versions({ open, title, setTitle }) {
   const [loadingVersion, setLoadingVersion] = useState(null);
   const [selectedVersion, setSelectedVersion] = useState(null);
   const [versionToCompareTo, setVersionToCompareTo] = useState(null);
+
+  const cacheRef = useMemo(() => loadCache(), []);
 
   const diagramToString = useCallback(() => {
     return JSON.stringify({
@@ -80,8 +88,7 @@ export default function Versions({ open, title, setTitle }) {
     async (sha) => {
       try {
         setLoadingVersion(sha);
-        // 3dfolio: read the version from the cloud API.
-        const version = await cloudApi.getVersion(gistId, sha);
+        const version = await getVersion(gistId, sha);
         setVersion(sha);
         setLayout((prev) => ({ ...prev, readOnly: true }));
 
@@ -129,7 +136,6 @@ export default function Versions({ open, title, setTitle }) {
     ],
   );
 
-  // 3dfolio: no local cache (others record versions too); a functional update keeps this callback stable.
   const getRevisions = useCallback(
     async (cursorParam) => {
       try {
@@ -137,44 +143,92 @@ export default function Versions({ open, title, setTitle }) {
 
         setIsLoading(true);
 
-        const res = await cloudApi.listVersions(gistId, {
-          limit: LIMIT,
-          cursor: cursorParam,
-        });
+        const cached = cacheRef[gistId];
+        if (cached && !cursorParam) {
+          setVersions(cached.versions);
+          setCursor(cached.cursor);
+          setHasMore(cached.hasMore);
+          setIsLoading(false);
+          return;
+        }
 
-        setVersions((prev) => (cursorParam ? [...prev, ...res.data] : res.data));
+        const res = await getCommitsWithFile(
+          gistId,
+          VERSION_FILENAME,
+          LIMIT,
+          cursorParam,
+        );
+
+        const newVersions = cursorParam ? [...versions, ...res.data] : res.data;
+
+        setVersions(newVersions);
         setHasMore(res.pagination.hasMore);
         setCursor(res.pagination.cursor);
+
+        cacheRef[gistId] = {
+          versions: newVersions,
+          cursor: res.pagination.cursor,
+          hasMore: res.pagination.hasMore,
+        };
+        saveCache(cacheRef);
       } catch (e) {
         Toast.error(t("oops_smth_went_wrong"));
       } finally {
         setIsLoading(false);
       }
     },
-    [gistId, t],
+    [gistId, versions, t, cacheRef],
   );
 
-  // 3dfolio: the server compares with the newest version and answers recorded: false when nothing changed.
+  const hasDiagramChanged = async () => {
+    if (!gistId) return true;
+
+    const previousVersion = await get(gistId);
+
+    if (!previousVersion.data.files[VERSION_FILENAME]) {
+      return true;
+    }
+
+    const previousDiagram = JSON.parse(
+      previousVersion.data.files[VERSION_FILENAME]?.content,
+    );
+    const currentDiagram = {
+      title,
+      tables,
+      relationships: relationships,
+      notes: notes,
+      subjectAreas: areas,
+      views: views,
+      database: database,
+      ...(databases[database].hasTypes && { types: types }),
+      ...(databases[database].hasEnums && { enums: enums }),
+      transform: transform,
+    };
+
+    return !_.isEqual(previousDiagram, currentDiagram);
+  };
+
   const recordVersion = async () => {
     try {
       setIsRecording(true);
-      const { recorded } = await cloudApi.recordVersion(
-        gistId,
-        diagramToString(),
-      );
-      if (!recorded) {
+      const hasChanges = await hasDiagramChanged();
+      if (!hasChanges) {
         Toast.info(t("no_changes_to_record"));
         return;
       }
+      if (gistId) {
+        await patch(gistId, VERSION_FILENAME, diagramToString());
+      } else {
+        const id = await create(VERSION_FILENAME, diagramToString());
+        setGistId(id);
+      }
+
+      delete cacheRef[gistId];
+      saveCache(cacheRef);
 
       await getRevisions();
     } catch (e) {
-      const reason = serverMessage(e);
-      Toast.error(
-        reason
-          ? `${t("failed_to_record_version")}: ${reason}`
-          : t("failed_to_record_version"),
-      );
+      Toast.error(t("failed_to_record_version"));
     } finally {
       setIsRecording(false);
     }
@@ -190,8 +244,7 @@ export default function Versions({ open, title, setTitle }) {
     if (currentIndex === -1) return null;
 
     if (currentIndex === versions.length - 1 && hasMore) {
-      // 3dfolio: the next older version, from the cloud API.
-      const res = await cloudApi.listVersions(gistId, { limit: 1, cursor });
+      const res = await getCommitsWithFile(gistId, VERSION_FILENAME, 1, cursor);
       const version = res.data.length ? res.data[0].version : "null";
 
       if (version === selectedVersion) return null;
@@ -222,17 +275,14 @@ export default function Versions({ open, title, setTitle }) {
         <Button
           block
           icon={isRecording ? <Spin /> : <IconPlus />}
-          // 3dfolio: nothing to record into until the diagram is in the cloud.
-          disabled={isLoading || isRecording || !gistId}
+          disabled={isLoading || isRecording}
           onClick={recordVersion}
         >
           {t("record_version")}
         </Button>
       </div>
 
-      {/* 3dfolio: versions exist only for cloud diagrams. */}
-      {!gistId && <div className="my-3">{MESSAGES.versionsNeedCloud}</div>}
-      {gistId && !versions.length && !isLoading && (
+      {(!gistId || !versions.length) && !isLoading && (
         <div className="my-3">{t("no_saved_versions")}</div>
       )}
       {gistId && (

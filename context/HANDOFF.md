@@ -1,8 +1,8 @@
 # Session handoff — 2026-11-15
 
-## Current point (2026-11-28)
+## Current point (2026-11-29)
 
-HEAD is `d2e45a1` (commit 84, 2026-11-27), the C3 client half of the dbdesign cloud track. Commit 82 (`805f39b`, 2026-11-26) holds C1, C2 and the 2026-11-25 fixes. Commit 81 (`952d335`, 2026-11-25) is the route batch below, and it is committed. Commit 80 (`65a692b`) finished D1 to D9, and the user reported on 2026-11-24 that the D9 Vercel preview checklist passed, so the drawDB port is done. On that check the user also saw the upstream duplicate: each visit to the editor root saved another copy of the latest diagram.
+HEAD is `8eed950` (commit 85, 2026-11-29), with C4 server and D14 of the dbdesign cloud track. Commit 82 (`805f39b`, 2026-11-26) holds C1, C2 and the 2026-11-25 fixes. Commit 81 (`952d335`, 2026-11-25) is the route batch below, and it is committed. Commit 80 (`65a692b`) finished D1 to D9, and the user reported on 2026-11-24 that the D9 Vercel preview checklist passed, so the drawDB port is done. On that check the user also saw the upstream duplicate: each visit to the editor root saved another copy of the latest diagram.
 
 The same day the user asked for a follow-up batch. Claude (Opus 5.5) planned it and wrote the specs, Claude Sonnet implemented each slice, and Claude Haiku checked each one against its spec. It was planned as four commits, 81 to 84, but the user committed all of it as one commit, 81 (`952d335`), on 2026-11-25. Its parts, in the planned order:
 
@@ -15,16 +15,17 @@ Specs, reports and reviews are in `../3dfolio_drawdb_specs/` (D10 to D13) and `c
 
 Known and left alone: `test/projectChatUi.test.mjs` has one failing test that still expects the placeholder `Message the project`, which became `Message` on 2026-11-16. A local portfolio build has no root `.env`, so the workspace cannot render locally.
 
-The dbdesign cloud track (`../3dfolio_dbcloud_plan.md`) is committed through commit 84 (`d2e45a1`, 2026-11-27); commit 82 (`805f39b`, 2026-11-26) also holds the 2026-11-25 fixes:
+The dbdesign cloud track (`../3dfolio_dbcloud_plan.md`) is committed through commit 85 (`8eed950`, 2026-11-29); commit 82 (`805f39b`, 2026-11-26) also holds the 2026-11-25 fixes:
 
 - C1, the diagrams API (server only). Grok implemented it and Sonnet reviewed it on 2026-11-25. Committed in 82.
 - C2, drawDB sign-in and cloud storage (client). Claude Sonnet implemented it and Claude Haiku reviewed it. The code is in `drawdb/src/cloud/`, and only `drawdb/src/main.jsx` changed among the existing files. Signed out, or built without `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_API_URL`, drawDB stays local only. `npm --prefix drawdb test` runs its unit tests. Committed in 82.
 - C3 server, the version history and public sharing API (`/api/diagrams/:diagramId/versions`, `/api/diagrams/:diagramId/share`, public `/api/shares/:shareId`). Grok implemented it and Nemotron reviewed it on 2026-11-26 (432 server tests). Committed in 83.
 - C3 client, the Versions panel, migration generator and Share dialog on the cloud API. Grok implemented it and Nemotron reviewed it on 2026-11-27. Committed in 84.
+- C4 server and D14, the members and invitations API, DBML autocomplete, and generated names for unnamed DBML indexes. Claude Sonnet implemented it and Claude Haiku reviewed it on 2026-11-28. Committed in 85.
 
 The user ran the C2 signed-in checklist (C2 spec section 12) on the live site on 2026-11-26 and every item passed.
 
-C4 server (members and invitations API) and D14 (DBML autocomplete in the DBML view, adapted from dbdiagram-clone under MIT, plus generated names for unnamed DBML indexes) are Approved and uncommitted (Claude Sonnet implemented, Claude Haiku reviewed, 2026-11-28; 470 server tests, 46 drawDB tests), planned together as commit 85, spec `../3dfolio_dbcloud_specs/C4-members-server.md`. C4 client (the Members dialog) and D15 (DBML table sync) are next, planned together as commit 86.
+C4 client (the Members dialog and the viewer rules) and D15 (DBML view and canvas table sync) are Ready for review and uncommitted, planned together as commit 86, spec `../3dfolio_dbcloud_specs/C4-members-client.md`. C5 (polish, final docs and the two-account launch checklist) is next, planned as commit 87.
 
 ### Next session
 

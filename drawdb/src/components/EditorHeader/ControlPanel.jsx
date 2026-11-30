@@ -225,8 +225,6 @@ export default function ControlPanel({
   const isTemplate = useMatch("/editor/templates/:id");
   const navigate = useNavigateWithParams();
   const extensions = useExtensions();
-  // 3dfolio: Share and Versions need a signed-in visitor, so they show only with the cloud hooks.
-  const cloudMode = typeof extensions.cloudSave === "function";
 
   const swapDbmlSnapshot = (entry) => {
     const current = { tables, relationships, enums };
@@ -1257,8 +1255,7 @@ export default function ControlPanel({
           {t("saved_as_copy")}{" "}
           <Typography.Text
             link={{
-              // 3dfolio: prefix the /dbdesign basename, which a raw href does not apply.
-              href: `/dbdesign/editor/diagrams/${newId}${window.location.search}`,
+              href: `/editor/diagrams/${newId}${window.location.search}`,
               target: "_blank",
               rel: "noopener noreferrer",
             }}
@@ -1282,12 +1279,10 @@ export default function ControlPanel({
   const menu = {
     file: {
       new: {
-        // 3dfolio: prefix the /dbdesign basename, which window.open does not apply.
-        function: () => window.open("/dbdesign/editor/templates/blank", "_blank"),
+        function: () => window.open("/editor/templates/blank", "_blank"),
       },
       new_window: {
-        // 3dfolio: prefix the /dbdesign basename, which window.open does not apply.
-        function: () => window.open("/dbdesign/editor", "_blank"),
+        function: () => window.open("/editor", "_blank"),
       },
       open: {
         function: open,
@@ -2094,8 +2089,12 @@ export default function ControlPanel({
       shortcuts: {
         function: () => window.open(`${socials.docs}/shortcuts`, "_blank"),
       },
-      // 3dfolio: Ask us on Discord removed, because this site does not run the drawDB Discord.
-      // 3dfolio: Report a bug removed, because this site has no bug report page.
+      ask_on_discord: {
+        function: () => window.open(socials.discord, "_blank"),
+      },
+      report_bug: {
+        function: () => window.open("/bug-report", "_blank"),
+      },
     },
   };
 
@@ -2137,8 +2136,7 @@ export default function ControlPanel({
             {header()}
             <div className="flex items-center gap-2 me-7">
               <Slot name="header-actions-start" />
-              {/* 3dfolio: Share shows only for signed-in visitors (cloud mode). */}
-              {cloudMode && !isTemplate && (
+              {!isTemplate && (
                 <Button
                   type="primary"
                   className="!text-base !pe-6 !ps-5 !py-[18px] !rounded-md"
@@ -2394,20 +2392,15 @@ export default function ControlPanel({
             </button>
           </Tooltip>
           <Divider layout="vertical" margin="8px" />
-          {/* 3dfolio: Versions shows only for signed-in visitors (cloud mode). */}
-          {cloudMode && (
-            <>
-              <Tooltip content={t("versions")} position="bottom">
-                <button
-                  className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"
-                  onClick={() => setSidesheet(SIDESHEET.VERSIONS)}
-                >
-                  <i className="fa-solid fa-code-branch" />
-                </button>
-              </Tooltip>
-              <Divider layout="vertical" margin="8px" />
-            </>
-          )}
+          <Tooltip content={t("versions")} position="bottom">
+            <button
+              className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"
+              onClick={() => setSidesheet(SIDESHEET.VERSIONS)}
+            >
+              <i className="fa-solid fa-code-branch" />
+            </button>
+          </Tooltip>
+          <Divider layout="vertical" margin="8px" />
           <Tooltip content={t("theme")} position="bottom">
             <button
               className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"

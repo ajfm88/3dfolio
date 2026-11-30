@@ -4,8 +4,7 @@ import { DiffEditor } from "@monaco-editor/react";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useSettings } from "../../../hooks";
-// 3dfolio: compare through the cloud API; the gistId prop carries the cloud diagram id.
-import { cloudApi } from "../../../cloud/client";
+import { compare, VERSION_FILENAME } from "../../../api/gists";
 import { deepDiff } from "../../../utils/diff";
 import { DateTime } from "luxon";
 import CodeEditor from "../../CodeEditor";
@@ -36,9 +35,9 @@ export default function Migration({
     try {
       setLoading(true);
       const diff = {};
-      // 3dfolio: same { data: { contentA, contentB } } shape as the Gist compare.
-      const { data } = await cloudApi.compareVersions(
+      const { data } = await compare(
         gistId,
+        VERSION_FILENAME,
         selectedVersion,
         versionToCompareTo,
       );

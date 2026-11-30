@@ -1,11 +1,7 @@
 import { dbToTypes } from "../../data/datatypes";
-// 3dfolio: DBML autocomplete (D14)
-import { registerDbmlCompletion } from "../../dbmlAssist/monacoCompletion";
 
 export function setUpDBML(monaco, database) {
   monaco.languages.register({ id: "dbml" });
-  // 3dfolio: DBML autocomplete (D14)
-  registerDbmlCompletion(monaco, database);
 
   monaco.languages.setMonarchTokensProvider("dbml", {
     defaultToken: "",

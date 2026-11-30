@@ -26,18 +26,14 @@ import {
 } from "../../../hooks";
 import { databases } from "../../../data/databases";
 import { MODAL } from "../../../data/constants";
-// 3dfolio: the share is stored by the cloud API (cloud/client.js), not as a Gist.
-import { cloudApi } from "../../../cloud/client";
-import { MESSAGES, serverMessage } from "../../../cloud/cloudCore";
+import { create, patch, SHARE_FILENAME } from "../../../api/gists";
 import { getCustomTypes } from "../../../utils/customTypes";
 import { Slot, useExtensions } from "../../../context/ExtensionsContext";
 import { queryConfig } from "../../../utils/queryConfig";
 
 export default function Share({ title, setModal }) {
   const { t } = useTranslation();
-  // 3dfolio: the share belongs to the open cloud diagram; its id comes back from the server.
-  const { cloudDiagramId } = useContext(IdContext);
-  const [shareId, setShareId] = useState("");
+  const { gistId, setGistId } = useContext(IdContext);
   const [loading, setLoading] = useState(true);
   const { tables, relationships, database, sqlHeader } = useDiagram();
   const { notes } = useNotes();
@@ -59,9 +55,7 @@ export default function Share({ title, setModal }) {
   });
 
   const url = useMemo(() => {
-    // 3dfolio: the editor is served under /dbdesign.
-    const baseUrl =
-      window.location.origin + "/dbdesign/editor?shareId=" + shareId;
+    const baseUrl = window.location.origin + "/editor?shareId=" + gistId;
     const params = new URLSearchParams();
     Object.entries(embedSettings).forEach(([key, value]) => {
       if (value) {
@@ -70,7 +64,7 @@ export default function Share({ title, setModal }) {
     });
     const queryString = params.toString();
     return queryString ? baseUrl + "&" + queryString : baseUrl;
-  }, [shareId, embedSettings]);
+  }, [gistId, embedSettings]);
 
   const diagramToString = useCallback(() => {
     const allCustomTypes = getCustomTypes();
@@ -116,33 +110,33 @@ export default function Share({ title, setModal }) {
     transform,
   ]);
 
-  // 3dfolio: removing the share makes the link stop working.
   const unshare = useCallback(async () => {
     try {
-      await cloudApi.deleteShare(cloudDiagramId);
+      const deleted = await patch(gistId, SHARE_FILENAME, undefined);
+      if (deleted) {
+        setGistId("");
+      }
       setModal(MODAL.NONE);
     } catch (e) {
       console.error(e);
       setError(e);
     }
-  }, [cloudDiagramId, setModal]);
+  }, [gistId, setModal, setGistId]);
 
   useEffect(() => {
     if (customContent) {
       setLoading(false);
       return;
     }
-    // 3dfolio: a diagram that is not in the cloud has nothing to share.
-    if (!cloudDiagramId) {
-      setLoading(false);
-      return;
-    }
     const updateOrGenerateLink = async () => {
       try {
         setLoading(true);
-        // 3dfolio: one call creates the share or refreshes its snapshot, and returns its id.
-        const saved = await cloudApi.saveShare(cloudDiagramId, diagramToString());
-        setShareId(saved.shareId);
+        if (!gistId || gistId === "") {
+          const id = await create(SHARE_FILENAME, diagramToString());
+          setGistId(id);
+        } else {
+          await patch(gistId, SHARE_FILENAME, diagramToString());
+        }
       } catch (e) {
         setError(e);
       } finally {
@@ -154,14 +148,32 @@ export default function Share({ title, setModal }) {
   }, []);
 
   const copyLink = () => {
-    navigator.clipboard
-      .writeText(url)
-      .then(() => {
-        Toast.success(t("copied_to_clipboard"));
-      })
-      .catch(() => {
-        Toast.error(t("oops_smth_went_wrong"));
-      });
+    const fallbackCopy = () => {
+      const textarea = document.createElement("textarea");
+      textarea.value = url;
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      const copied = document.execCommand("copy");
+      document.body.removeChild(textarea);
+      return copied;
+    };
+
+    const showResult = (copied) =>
+      copied
+        ? Toast.success(t("copied_to_clipboard"))
+        : Toast.error(t("oops_smth_went_wrong"));
+
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard
+        .writeText(url)
+        .then(() => showResult(true))
+        .catch(() => showResult(fallbackCopy()));
+    } else {
+      showResult(fallbackCopy());
+    }
   };
 
   if (customContent) {
@@ -171,8 +183,6 @@ export default function Share({ title, setModal }) {
   return (
     <div>
       <Slot name="share-modal-top" />
-      {/* 3dfolio: only cloud diagrams can be shared. */}
-      {!cloudDiagramId && <div>{MESSAGES.shareNeedsCloud}</div>}
       {loading && (
         <div className="text-blue-500 text-center">
           <Spin size="middle" />
@@ -181,15 +191,13 @@ export default function Share({ title, setModal }) {
       )}
       {!loading && error && (
         <Banner
-          // 3dfolio: show the server reason (for example Storage limit reached) when there is one.
-          description={serverMessage(error) ?? t("oops_smth_went_wrong")}
+          description={t("oops_smth_went_wrong")}
           type="danger"
           closeIcon={null}
           fullMode={false}
         />
       )}
-      {/* 3dfolio: the link exists only once the cloud answered with a share id. */}
-      {!loading && !error && shareId !== "" && (
+      {!loading && !error && (
         <>
           <div className="flex gap-3">
             <Input value={url} size="large" readonly />
@@ -265,8 +273,6 @@ export default function Share({ title, setModal }) {
             </Collapse>
           </div>
           <div className="text-xs mt-2">{t("share_info")}</div>
-          {/* 3dfolio: the link points at a snapshot, not at the live diagram. */}
-          <div className="text-xs mt-1">{MESSAGES.shareSnapshot}</div>
           <div className="flex gap-2 mt-3">
             <Button block onClick={unshare}>
               {t("unshare")}

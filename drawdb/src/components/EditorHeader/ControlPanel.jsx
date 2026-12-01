@@ -94,6 +94,8 @@ import { jsonToMermaid } from "../../utils/exportAs/mermaid";
 import { isRtl } from "../../i18n/utils/rtl";
 import { jsonToDocumentation } from "../../utils/exportAs/documentation";
 import { IdContext } from "../Workspace";
+// 3dfolio: File > Delete diagram uses separate wording for leaving.
+import { MESSAGES } from "../../cloud/cloudCore";
 import { socials } from "../../data/socials";
 import { toDBML } from "../../utils/exportAs/dbml";
 import { applyDiagramPlan } from "../../utils/dbml/applyPlan";
@@ -113,7 +115,8 @@ import {
 import { layoutEngines, runLayout } from "../../utils/layout";
 import { schemaQueries } from "../../utils/importFrom/schemaQuery";
 import { findAutoFKRelationships } from "../../utils/autoRelationships";
-import { deleteFromCache, STORAGE_KEY } from "../../utils/cache";
+// 3dfolio: only Flush storage still uses the old cache key.
+import { STORAGE_KEY } from "../../utils/cache";
 import { DateTime } from "luxon";
 import ConfigureCustomTypes from "./ConfigureCustomTypes";
 import { useDiagramList } from "./Modal/Open/hooks/useDiagramList";
@@ -143,7 +146,7 @@ export default function ControlPanel({
   title,
   setTitle,
   lastSaved,
-  setLastSaved,
+  // 3dfolio: the Workspace save effect updates the timestamp.
   toolbarContainer,
   startWith,
   setStartWith,
@@ -221,10 +224,13 @@ export default function ControlPanel({
   const { selectedElement, setSelectedElement } = useSelect();
   const { transform, setTransform } = useTransform();
   const { t, i18n } = useTranslation();
-  const { version, gistId, setGistId } = useContext(IdContext);
+  // 3dfolio: cloud role controls Share and Delete, and Workspace supplies Move to cloud.
+  const { version, setGistId, cloudRole, moveToCloud } = useContext(IdContext);
   const isTemplate = useMatch("/editor/templates/:id");
   const navigate = useNavigateWithParams();
   const extensions = useExtensions();
+  // 3dfolio: Share and Versions need a signed-in visitor, so they show only with the cloud hooks.
+  const cloudMode = typeof extensions.cloudSave === "function";
 
   const swapDbmlSnapshot = (entry) => {
     const current = { tables, relationships, enums };
@@ -1139,47 +1145,9 @@ export default function ControlPanel({
   const toggleDBMLEditor = () => {
     setLayout((prev) => ({ ...prev, dbmlEditor: !prev.dbmlEditor }));
   };
-  const save = async () => {
-    if (typeof extensions.cloudSave === "function") {
-      // TODO: dont have blank here have null
-      const isNew = diagramId === "blank";
-      const newId = isNew ? uuidv4() : diagramId;
-      const diagramData = {
-        diagramId: newId,
-        database,
-        name: title,
-        gistId: gistId ?? "",
-        lastModified: new Date(),
-        tables,
-        references: relationships,
-        notes,
-        areas,
-        views,
-        sqlHeader,
-        pan: transform.pan,
-        zoom: transform.zoom,
-        ...(databases[database].hasEnums && { enums }),
-        ...(databases[database].hasTypes && { types }),
-      };
-      try {
-        await extensions.cloudSave(diagramData, { isNew });
-        if (isNew) {
-          navigate(`/editor/diagrams/${newId}`, { replace: true });
-        }
-        setSaveState(State.SAVED);
-        if (typeof setLastSaved === "function") {
-          setLastSaved(new Date().toLocaleString());
-        }
-      } catch (err) {
-        if (err?.response?.status === 402) {
-          setSaveState(State.NONE);
-          navigate("/checkout?tier=solo_pro");
-          return;
-        }
-        setSaveState(State.ERROR);
-      }
-      return;
-    }
+  // 3dfolio: manual saves use the Workspace autosave path; read-only views (viewers, old versions) skip it so the status never sticks on Saving.
+  const save = () => {
+    if (layout.readOnly) return;
     setSaveState(State.SAVING);
   };
   const { cloud, local } = useDiagramList();
@@ -1255,7 +1223,8 @@ export default function ControlPanel({
           {t("saved_as_copy")}{" "}
           <Typography.Text
             link={{
-              href: `/editor/diagrams/${newId}${window.location.search}`,
+              // 3dfolio: prefix the /dbdesign basename, which a raw href does not apply.
+              href: `/dbdesign/editor/diagrams/${newId}${window.location.search}`,
               target: "_blank",
               rel: "noopener noreferrer",
             }}
@@ -1279,10 +1248,12 @@ export default function ControlPanel({
   const menu = {
     file: {
       new: {
-        function: () => window.open("/editor/templates/blank", "_blank"),
+        // 3dfolio: prefix the /dbdesign basename, which window.open does not apply.
+        function: () => window.open("/dbdesign/editor/templates/blank", "_blank"),
       },
       new_window: {
-        function: () => window.open("/editor", "_blank"),
+        // 3dfolio: prefix the /dbdesign basename, which window.open does not apply.
+        function: () => window.open("/dbdesign/editor", "_blank"),
       },
       open: {
         function: open,
@@ -1327,6 +1298,10 @@ export default function ControlPanel({
         shortcut: "Ctrl+Shift+S",
         disabled: layout.readOnly,
       },
+      // 3dfolio: the banner action stays available in File after dismissal.
+      ...(typeof moveToCloud === "function"
+        ? { move_to_cloud: { function: moveToCloud } }
+        : {}),
       save_as_template: {
         function: async () => {
           await db.templates
@@ -1356,10 +1331,13 @@ export default function ControlPanel({
         disabled: layout.readOnly,
       },
       delete_diagram: {
-        warning: {
-          title: t("delete_diagram"),
-          message: t("are_you_sure_delete_diagram"),
-        },
+        // 3dfolio: deleting another person's cloud diagram leaves its membership.
+        warning: cloudRole === "editor" || cloudRole === "viewer"
+          ? { title: MESSAGES.leaveTitle, message: MESSAGES.leaveMessage }
+          : {
+              title: t("delete_diagram"),
+              message: t("are_you_sure_delete_diagram"),
+            },
         function: async () => {
           try {
             if (typeof extensions.cloudDelete === "function") {
@@ -2056,12 +2034,7 @@ export default function ControlPanel({
       export_saved_data: {
         function: exportSavedData,
       },
-      clear_cache: {
-        function: () => {
-          deleteFromCache(gistId);
-          Toast.success(t("cache_cleared"));
-        },
-      },
+      // 3dfolio: version history no longer populates the Gist cache.
       flush_storage: {
         warning: {
           title: t("flush_storage"),
@@ -2089,12 +2062,8 @@ export default function ControlPanel({
       shortcuts: {
         function: () => window.open(`${socials.docs}/shortcuts`, "_blank"),
       },
-      ask_on_discord: {
-        function: () => window.open(socials.discord, "_blank"),
-      },
-      report_bug: {
-        function: () => window.open("/bug-report", "_blank"),
-      },
+      // 3dfolio: Ask us on Discord removed, because this site does not run the drawDB Discord.
+      // 3dfolio: Report a bug removed, because this site has no bug report page.
     },
   };
 
@@ -2136,7 +2105,8 @@ export default function ControlPanel({
             {header()}
             <div className="flex items-center gap-2 me-7">
               <Slot name="header-actions-start" />
-              {!isTemplate && (
+              {/* 3dfolio: viewers cannot create or change public share links. */}
+              {cloudMode && !isTemplate && cloudRole !== "viewer" && (
                 <Button
                   type="primary"
                   className="!text-base !pe-6 !ps-5 !py-[18px] !rounded-md"
@@ -2392,15 +2362,20 @@ export default function ControlPanel({
             </button>
           </Tooltip>
           <Divider layout="vertical" margin="8px" />
-          <Tooltip content={t("versions")} position="bottom">
-            <button
-              className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"
-              onClick={() => setSidesheet(SIDESHEET.VERSIONS)}
-            >
-              <i className="fa-solid fa-code-branch" />
-            </button>
-          </Tooltip>
-          <Divider layout="vertical" margin="8px" />
+          {/* 3dfolio: Versions shows only for signed-in visitors (cloud mode). */}
+          {cloudMode && (
+            <>
+              <Tooltip content={t("versions")} position="bottom">
+                <button
+                  className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"
+                  onClick={() => setSidesheet(SIDESHEET.VERSIONS)}
+                >
+                  <i className="fa-solid fa-code-branch" />
+                </button>
+              </Tooltip>
+              <Divider layout="vertical" margin="8px" />
+            </>
+          )}
           <Tooltip content={t("theme")} position="bottom">
             <button
               className="py-1 px-2 hover-2 rounded-sm text-xl -mt-0.5"

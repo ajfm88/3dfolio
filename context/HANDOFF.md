@@ -1,8 +1,8 @@
 # Session handoff — 2026-11-15
 
-## Current point (2026-11-29)
+## Current point (2026-12-01)
 
-HEAD is `8eed950` (commit 85, 2026-11-29), with C4 server and D14 of the dbdesign cloud track. Commit 82 (`805f39b`, 2026-11-26) holds C1, C2 and the 2026-11-25 fixes. Commit 81 (`952d335`, 2026-11-25) is the route batch below, and it is committed. Commit 80 (`65a692b`) finished D1 to D9, and the user reported on 2026-11-24 that the D9 Vercel preview checklist passed, so the drawDB port is done. On that check the user also saw the upstream duplicate: each visit to the editor root saved another copy of the latest diagram.
+HEAD is `3b9393b` (commit 86, 2026-11-30), with C4 client and D15 of the dbdesign cloud track. Commit 86 shipped seven drawDB files overwritten by plain upstream copies (`Workspace.jsx`, `ControlPanel.jsx`, `Share.jsx`, `Versions.jsx`, `Migration.jsx`, `setUpDBML.js`, `parse.js`), left `DBMLEditor.jsx` without its D15 edit, and brought back upstream-only files. Commit 87 repairs them, syncs upstream drawDB `0d963ec` and finishes C5 (the editor root opens your latest diagram, File > Save works everywhere, File > Move to cloud, Clear cache removed, final docs). Commit 87 is the last commit to the repo. The only open item is the user's two-account launch checklist in `../3dfolio_dbcloud_specs/C5-polish-and-repair-report.md`. Earlier: commit 85 (`8eed950`, 2026-11-29) holds C4 server and D14, commit 82 (`805f39b`, 2026-11-26) holds C1, C2 and the 2026-11-25 fixes, commit 81 (`952d335`, 2026-11-25) is the route batch below, and commit 80 (`65a692b`) finished D1 to D9. The user reported on 2026-11-24 that the D9 Vercel preview checklist passed, so the drawDB port is done. On that check the user also saw the upstream duplicate: each visit to the editor root saved another copy of the latest diagram.
 
 The same day the user asked for a follow-up batch. Claude (Opus 5.5) planned it and wrote the specs, Claude Sonnet implemented each slice, and Claude Haiku checked each one against its spec. It was planned as four commits, 81 to 84, but the user committed all of it as one commit, 81 (`952d335`), on 2026-11-25. Its parts, in the planned order:
 
@@ -15,7 +15,7 @@ Specs, reports and reviews are in `../3dfolio_drawdb_specs/` (D10 to D13) and `c
 
 Known and left alone: `test/projectChatUi.test.mjs` has one failing test that still expects the placeholder `Message the project`, which became `Message` on 2026-11-16. A local portfolio build has no root `.env`, so the workspace cannot render locally.
 
-The dbdesign cloud track (`../3dfolio_dbcloud_plan.md`) is committed through commit 85 (`8eed950`, 2026-11-29); commit 82 (`805f39b`, 2026-11-26) also holds the 2026-11-25 fixes:
+The dbdesign cloud track (`../3dfolio_dbcloud_plan.md`) is committed through commit 86 (`3b9393b`, 2026-11-30); commit 82 (`805f39b`, 2026-11-26) also holds the 2026-11-25 fixes:
 
 - C1, the diagrams API (server only). Grok implemented it and Sonnet reviewed it on 2026-11-25. Committed in 82.
 - C2, drawDB sign-in and cloud storage (client). Claude Sonnet implemented it and Claude Haiku reviewed it. The code is in `drawdb/src/cloud/`, and only `drawdb/src/main.jsx` changed among the existing files. Signed out, or built without `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_API_URL`, drawDB stays local only. `npm --prefix drawdb test` runs its unit tests. Committed in 82.
@@ -25,11 +25,11 @@ The dbdesign cloud track (`../3dfolio_dbcloud_plan.md`) is committed through com
 
 The user ran the C2 signed-in checklist (C2 spec section 12) on the live site on 2026-11-26 and every item passed.
 
-C4 client (the Members dialog and the viewer rules) and D15 (DBML view and canvas table sync) are Ready for review and uncommitted, planned together as commit 86, spec `../3dfolio_dbcloud_specs/C4-members-client.md`. C5 (polish, final docs and the two-account launch checklist) is next, planned as commit 87.
+C4 client (the Members dialog and the viewer rules) and D15 (DBML view and canvas table sync) are committed as commit 86 (`3b9393b`, 2026-11-30); see the first paragraph for the repair in commit 87. C5 is Approved (Claude Sonnet implemented, Claude Haiku and Claude Opus reviewed, 2026-11-30) and goes into commit 87.
 
 ### Next session
 
-1. On a Vercel preview, the user checks: `/dbdesign` opens the editor with the diagrams saved before; `/drawdb` and `/drawdb/editor/diagrams/<id>` redirect to the same paths under `/dbdesign`; visiting `/dbdesign/` several times adds no copies in File > Open; File > New, Save as and a template fork open `/dbdesign/...` tabs; the navbar's Collaborate link opens `/sysdesign`; `/collaborate` and `/collaborate/<id>` redirect to `/sysdesign`; `/`, `/blog` and `/chat` look as before.
+1. After commit 87 deploys, the user runs the two-account launch checklist in `../3dfolio_dbcloud_specs/C5-polish-and-repair-report.md` on the deployed site. It is the only open item; the D12 Vercel preview checks were covered by the later live checks (C2 on 2026-11-26).
 2. Cancelled (user, 2026-11-26): Clerk stays on the Development instance, so the Clerk Production move in Suggested order item 4 will not happen. If the Clerk dashboard lists a `/collaborate` URL, change it to `/sysdesign`.
 
 The older stopping points below are historical. The Start here list that follows dates from 2026-11-15; use the Next session list above instead.

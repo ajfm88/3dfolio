@@ -11,7 +11,7 @@ import typescript from "./tech/typescript.svg";
 import python from "./tech/python.svg";
 import mongodb from "./tech/mongodb.png";
 import postgresql from "./tech/postgresql.svg";
-import java from "./tech/java.svg";
+import csharp from "./tech/csharp.svg";
 
 export {
   github,
@@ -22,5 +22,5 @@ export {
   python,
   mongodb,
   postgresql,
-  java,
+  csharp,
 };

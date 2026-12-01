@@ -36,8 +36,17 @@ import { IconAlertTriangle } from "@douyinfe/semi-icons";
 import { useTranslation } from "react-i18next";
 import { databases } from "../data/databases";
 import { isRtl } from "../i18n/utils/rtl";
-import { useMatch, useParams, useSearchParams } from "react-router-dom";
-import { get, SHARE_FILENAME } from "../api/gists";
+// 3dfolio: useNavigate for the share copy, whose target URL must drop shareId.
+import {
+  useMatch,
+  useNavigate,
+  useParams,
+  useSearchParams,
+} from "react-router-dom";
+// 3dfolio: share links are read from the public /api/shares route, not from Gists.
+import { getShare, SHARE_FILENAME } from "../cloud/client";
+// 3dfolio: choose the latest diagram across cloud and local storage.
+import { latestDiagramId } from "../cloud/latest";
 import { mergeCustomTypes } from "../utils/customTypes";
 import {
   readDismissedBanners,
@@ -45,6 +54,12 @@ import {
 } from "../utils/dismissedBanners";
 
 export const IdContext = createContext({
+  // 3dfolio: the open cloud diagram's id, "" for a local diagram, a template or nothing open.
+  cloudDiagramId: "",
+  // 3dfolio: permissions of the open cloud diagram.
+  cloudRole: "",
+  // 3dfolio: available to the File menu for an open local diagram.
+  moveToCloud: null,
   gistId: "",
   setGistId: () => {},
   version: "",
@@ -68,6 +83,10 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
   const [startWith, setStartWith] = useState(null);
 
   const [diagramSource, setDiagramSource] = useState(null);
+  // 3dfolio: set together with diagramSource, so Versions and Share never see a mismatched id.
+  const [cloudDiagramId, setCloudDiagramId] = useState("");
+  // 3dfolio: retain the role when switching to and from an old version.
+  const [cloudRole, setCloudRole] = useState("");
   const [dismissedBanners, setDismissedBanners] =
     useState(readDismissedBanners);
   const pendingNewIdRef = useRef(null);
@@ -101,10 +120,14 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
   const isTemplate = useMatch("/editor/templates/:id");
 
   const navigate = useNavigateWithParams();
+  // 3dfolio: plain navigate, for the share copy only.
+  const navigateTo = useNavigate();
   const extensionValues = useContext(ExtensionsContext);
   const extensions = useMemo(() => extensionValues ?? {}, [extensionValues]);
   const cloudOnly = typeof extensions.cloudSave === "function";
   const cloudLoad = extensions.cloudLoad;
+  // 3dfolio: keep the root lookup tied to the stable cloud list hook.
+  const cloudList = extensions.cloudList;
 
   const handleResize = (e) => {
     if (!resize) return;
@@ -339,6 +362,10 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       setLoadedFromGistId("");
       setLayout((prev) => ({ ...prev, readOnly: false }));
       setDiagramSource(null);
+      // 3dfolio: no cloud diagram is open.
+      setCloudDiagramId("");
+      // 3dfolio: clear the role with the cloud diagram id.
+      setCloudRole("");
     };
 
     const loadLatestDiagram = async () => {
@@ -353,8 +380,7 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
         if (selectedDb === "") setShowSelectDbModal(true);
         return;
       }
-      setDiagramSource("local");
-      applyDiagramState(diagram);
+      // 3dfolio: only navigate; the diagrams route loads it, so autosave cannot save a copy.
       navigate(`/editor/diagrams/${diagram.diagramId}`, { replace: true });
     };
 
@@ -363,6 +389,10 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       if (!diagram) return;
 
       setDiagramSource(source);
+      // 3dfolio: Versions and Share work on this id only when the diagram came from the cloud.
+      setCloudDiagramId(source === "cloud" ? id : "");
+      // 3dfolio: use the loaded diagram's role for cloud controls.
+      setCloudRole(source === "cloud" ? diagram.role ?? "" : "");
       if (source === "local") {
         setLayout((prev) => ({ ...prev, readOnly: false }));
       } else if (typeof diagram.canWrite === "boolean") {
@@ -384,6 +414,10 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
         return;
       }
       setDiagramSource(null);
+      // 3dfolio: a template is not a cloud diagram.
+      setCloudDiagramId("");
+      // 3dfolio: a template has no cloud role.
+      setCloudRole("");
       setDatabase(template.database || DB.GENERIC);
       setTitle(template.title);
       setTables(template.tables);
@@ -399,30 +433,42 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
       setSqlHeader(template.sqlHeader ?? "");
     };
 
+    // 3dfolio: store the share as this browser's one copy for its id, then open that copy by route (upstream autosave saved two).
     const loadFromGist = async (shareId, diagramId = null) => {
       try {
-        const { data } = await get(shareId);
+        const { data } = await getShare(shareId);
         const parsed = JSON.parse(data.files[SHARE_FILENAME].content);
-        setDiagramSource(null);
-        setUndoStack([]);
-        setRedoStack([]);
-        setGistId(shareId);
-        setLoadedFromGistId(shareId);
-        setDatabase(parsed.database);
-        setTitle(parsed.title);
-        setTables(parsed.tables);
-        setRelationships(parsed.relationships);
-        setNotes(parsed.notes);
-        setAreas(parsed.subjectAreas);
-        setTransform(parsed.transform);
-        setTypes(parsed.types ?? []);
-        setEnums(parsed.enums ?? []);
-        setViews(parsed.views ?? []);
-        setSqlHeader(parsed.sqlHeader ?? "");
         if (parsed.customTypes) mergeCustomTypes(parsed.customTypes);
-        if (diagramId) {
-          navigate(`/editor/diagrams/${diagramId}`, { replace: true });
+        const copy = {
+          database: parsed.database,
+          name: parsed.title,
+          gistId: shareId,
+          loadedFromGistId: shareId,
+          lastModified: new Date(),
+          tables: parsed.tables,
+          references: parsed.relationships,
+          notes: parsed.notes,
+          areas: parsed.subjectAreas,
+          views: parsed.views ?? [],
+          sqlHeader: parsed.sqlHeader ?? "",
+          pan: parsed.transform?.pan ?? { x: 0, y: 0 },
+          zoom: parsed.transform?.zoom ?? 1,
+          types: parsed.types ?? [],
+          enums: parsed.enums ?? [],
+        };
+        let copyId = diagramId;
+        if (copyId) {
+          await db.diagrams.where("diagramId").equals(copyId).modify(copy);
+        } else {
+          copyId = uuidv4();
+          await db.diagrams.add({ diagramId: copyId, ...copy });
         }
+        const rest = new URLSearchParams(window.location.search);
+        rest.delete("shareId");
+        const query = rest.toString();
+        navigateTo(`/editor/diagrams/${copyId}${query ? `?${query}` : ""}`, {
+          replace: true,
+        });
       } catch (e) {
         console.log(e);
         setSaveState(State.FAILED_TO_LOAD);
@@ -440,6 +486,25 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
 
     if (!loadedDiagramId) {
       if (cloudOnly) {
+        // 3dfolio: open the latest accessible diagram by route, as in local mode.
+        let cloud = [];
+        try {
+          cloud = await cloudList();
+        } catch {
+          // File > Open reports cloud list errors.
+        }
+        let local = null;
+        try {
+          local = await db.diagrams.orderBy("lastModified").last();
+        } catch {
+          // Continue with the cloud list if IndexedDB is unavailable.
+        }
+        const id = latestDiagramId(cloud, local);
+        if (loadedIdRef.current !== null) return;
+        if (id) {
+          navigate(`/editor/diagrams/${id}`, { replace: true });
+          return;
+        }
         if (previousLoadedId != null) resetEditorState();
         if (selectedDb === "") setShowSelectDbModal(true);
         return;
@@ -459,6 +524,8 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
     }
   }, [
     cloudLoad,
+    // 3dfolio: refresh the root lookup when the cloud list hook changes.
+    cloudList,
     setTransform,
     setRedoStack,
     setUndoStack,
@@ -476,6 +543,8 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
     setLayout,
     searchParams,
     navigate,
+    // 3dfolio: the share copy navigation.
+    navigateTo,
     isDiagram,
     isTemplate,
     loadedDiagramId,
@@ -484,7 +553,8 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
 
   const returnToCurrentDiagram = async () => {
     await load();
-    setLayout((prev) => ({ ...prev, readOnly: false }));
+    // 3dfolio: viewers stay read only when they leave version history.
+    setLayout((prev) => ({ ...prev, readOnly: cloudRole === "viewer" }));
     setVersion(null);
   };
 
@@ -537,19 +607,35 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
   }, [saveState, layout, save]);
 
   useEffect(() => {
-    document.title = "Editor | drawDB";
+    // 3dfolio: tab title names this site.
+    document.title = "Editor | ajfm88’s dbdesign";
 
     load();
   }, [load]);
 
   return (
     <div className="h-full flex flex-col overflow-hidden theme">
-      <IdContext.Provider value={{ gistId, setGistId, version, setVersion }}>
+      {/* 3dfolio: expose the cloud diagram id and permissions to the header. */}
+      <IdContext.Provider
+        // 3dfolio: share the banner's move action with the File menu.
+        value={{
+          cloudDiagramId,
+          cloudRole,
+          gistId,
+          setGistId,
+          version,
+          setVersion,
+          moveToCloud:
+            cloudOnly && diagramSource === "local" && loadedDiagramId
+              ? moveToCloud
+              : null,
+        }}
+      >
         <ControlPanel
           title={title}
           setTitle={setTitle}
           lastSaved={lastSaved}
-          setLastSaved={setLastSaved}
+          // 3dfolio: Workspace updates the save timestamp for manual saves too.
           toolbarContainer={toolbarContainer}
           startWith={startWith}
           setStartWith={setStartWith}
@@ -584,12 +670,15 @@ export default function WorkSpace({ forcedDiagramId } = {}) {
           )}
           {version && (
             <div className="absolute right-8 top-2 space-x-2">
-              <Button
-                icon={<i className="fa-solid fa-rotate-right mt-0.5"></i>}
-                onClick={() => setShowRestoreModal(true)}
-              >
-                {t("restore_version")}
-              </Button>
+              {/* 3dfolio: restoring a version changes the diagram. */}
+              {cloudRole !== "viewer" && (
+                <Button
+                  icon={<i className="fa-solid fa-rotate-right mt-0.5"></i>}
+                  onClick={() => setShowRestoreModal(true)}
+                >
+                  {t("restore_version")}
+                </Button>
+              )}
               <Button
                 type="tertiary"
                 onClick={returnToCurrentDiagram}

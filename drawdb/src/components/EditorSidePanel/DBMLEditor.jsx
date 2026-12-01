@@ -8,6 +8,8 @@ import { parseDbml } from "../../utils/dbml/parse";
 import { reconcileDbml } from "../../utils/dbml/reconcile";
 import { toDBML } from "../../utils/exportAs/dbml";
 import CodeEditor from "../CodeEditor";
+// 3dfolio: DBML view and canvas table sync (D15)
+import { useDbmlTableSync } from "../../dbmlAssist/useDbmlTableSync";
 
 const APPLY_DELAY_MS = 500;
 const MARKER_OWNER = "dbml";
@@ -49,6 +51,8 @@ export default function DBMLEditor({ onProblemsChange }) {
   const { layout } = useLayout();
   const { setUndoStack, setRedoStack } = useUndoRedo();
   const { t } = useTranslation();
+  // 3dfolio: DBML view and canvas table sync (D15)
+  const tableSync = useDbmlTableSync();
 
   const { tables, relationships, database } = diagram;
   const readOnly = layout.readOnly;
@@ -231,6 +235,8 @@ export default function DBMLEditor({ onProblemsChange }) {
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () =>
       applyDraftRef.current(),
     );
+    // 3dfolio: DBML view and canvas table sync (D15)
+    tableSync.onMount(editor);
   };
 
   return (

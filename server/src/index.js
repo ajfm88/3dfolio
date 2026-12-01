@@ -37,7 +37,7 @@ app.use(clerkMiddleware());
 // Landing line for anyone opening the service URL directly — the API itself
 // lives under /api, and uptime checks hit /health.
 app.get("/", (req, res) => {
-  res.send("3dfolio API — the shared backend behind /blog and /chat. Health check: /health");
+  res.send("3dfolio API. This API powers /sysdesign, /dbdesign, /blog, and /chat. Health check: /health");
 });
 
 app.get("/health", (req, res) => {

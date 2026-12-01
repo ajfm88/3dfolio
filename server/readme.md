@@ -433,7 +433,7 @@ Recording the same normalized content as the newest version stores nothing, skip
 
 The first share save creates the row. A later save keeps `shareId`, so a link already sent keeps working, and replaces `content`, `sizeBytes`, and `updatedBy`. The public read is `GET /api/shares/:shareId` (no sign-in). Its body uses `share.json` in the same file shape, and the response is `no-store`.
 
-A version or share written while its diagram is being deleted can remain as an orphan. It is not visible, because every diagram route loads the diagram first. It still counts toward that owner's storage, and deleting the owner's account removes it.
+A version or share written while its diagram is being deleted can remain as an orphan. An orphan version is not visible, because every diagram route loads the diagram first. An orphan share is different: the public read looks it up by share id without loading the diagram, so its link can still answer until the owner's account is deleted. Both still count toward that owner's storage, and deleting the owner's account removes it.
 
 | Status | When | Message |
 | ------ | ---- | ------- |

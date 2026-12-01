@@ -111,7 +111,7 @@ const App = () => {
         <Route
           path="/sysdesign/*"
           element={
-            <LazyRoute feature="Collaborate">
+            <LazyRoute feature="Sys Design">
               <Collaborate />
             </LazyRoute>
           }

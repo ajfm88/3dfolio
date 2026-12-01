@@ -3,12 +3,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ClerkProvider, useAuth } from "@clerk/clerk-react";
 import { Toast } from "@douyinfe/semi-ui";
 import ExtensionsContext from "../context/ExtensionsContext";
+import i18n from "../i18n/i18n";
 import { CLERK_PUBLISHABLE_KEY, CLOUD_CONFIGURED } from "./config";
 import { authTransition, createCloudCore } from "./cloudCore";
 import { cloudApi } from "./client";
 import { localStore } from "./localStore";
 import AuthButton from "./AuthButton";
 import MembersButton from "./MembersButton";
+
+i18n.addResourceBundle(
+  "en",
+  "translation",
+  { move_to_cloud: "Move to cloud" },
+  true,
+  false,
+);
 
 const CLERK_WAIT_MS = 5000;
 
